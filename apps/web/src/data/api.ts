@@ -269,20 +269,24 @@ export const makeApiWorkbench = (): Workbench => ({
   previewProtocol: ({ projectId, source }) =>
     call((api) => api.previewProtocolDiff(projectId, { payload: source })),
 
-  openDraft: (projectId) => orNull(call((api) => api.getProtocolDraft(projectId, undefined))),
+  openDraft: ({ projectId, as }) =>
+    orNull(call((api) => api.getProtocolDraft(projectId, { params: reviewer(as) }))),
 
-  startDraft: ({ projectId, source, baseRevisionId }) =>
+  startDraft: ({ projectId, as, source, baseRevisionId }) =>
     call((api) =>
       api.startProtocolDraft(projectId, {
+        params: reviewer(as),
         payload: { source, base_revision_id: baseRevisionId },
       }),
     ),
 
-  saveDraft: ({ projectId, revision, source }) =>
-    call((api) => api.saveProtocolDraft(projectId, { payload: { revision, source } })),
+  saveDraft: ({ projectId, as, revision, source }) =>
+    call((api) =>
+      api.saveProtocolDraft(projectId, { params: reviewer(as), payload: { revision, source } }),
+    ),
 
-  discardDraft: ({ projectId, revision }) =>
-    call((api) => api.discardProtocolDraft(projectId, { params: { revision } })),
+  discardDraft: ({ projectId, as, revision }) =>
+    call((api) => api.discardProtocolDraft(projectId, { params: { revision, ...reviewer(as) } })),
 
   publishDraft: ({ projectId, as, revision, reason }) =>
     call((api) =>
@@ -773,8 +777,20 @@ export const makeApiWorkbench = (): Workbench => ({
   reportFile: ({ projectId, as, sha256 }) =>
     call((api) => api.downloadReportArtifact(projectId, sha256, { params: reviewer(as) })),
 
-  sealBundle: ({ projectId, as }) =>
-    call((api) => api.sealReportBundle(projectId, { payload: { actor_id: as } })),
+  sealBundle: ({ projectId, as, withhold }) =>
+    call((api) =>
+      api
+        .sealReportBundle(projectId, { payload: { actor_id: as, withhold_artifacts: withhold } })
+        .pipe(
+          Effect.map((sealed) => ({ sealed })),
+          // The seal scan's refusal is an answer the lead acts on; a broken chain stays an error.
+          Effect.catchTag("SealReportBundle409", (e) =>
+            typeof e.cause.detail === "string"
+              ? Effect.fail(e)
+              : Effect.succeed({ refused: e.cause.detail }),
+          ),
+        ),
+    ),
 
   trace: ({ projectId, as, ref }) =>
     call((api) => api.traceRecord(projectId, ref, { params: reviewer(as) })),

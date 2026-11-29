@@ -2,14 +2,19 @@
 write the project's one open draft and publish it, and read versions back. The example protocols
 of a checkout are served as starting points.
 
-Saving a draft needs no role, as editing the protocol never has; publishing needs the project
-lead. A save, discard, or publication that names an old revision of the draft is a 409 with the
-draft as it is now (`draft` is null when it was published or discarded)."""
+Every draft route asks `require_protocol_draft` who may do what: a member of the project may read
+the draft, a member whose role may edit the protocol (the lead) may also start, save, discard,
+and publish it, and any other member gets 403. Someone who is not on the project gets 404, as
+for a project that does not exist. The caller names themselves in `X-Kittum-Reviewer`, and a
+publication names its approver; until the API has authentication that is a stand-in, not a
+security boundary. A save, discard, or publication that names an old revision of the draft is a
+409 with the draft as it is now (`draft` is null when it was published or discarded)."""
 
+from contextlib import contextmanager
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Annotated, Any
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Header, HTTPException, status
 from pydantic import Field
 
 from kittum.api import Context  # noqa: TC001 - FastAPI resolves it at runtime
@@ -20,7 +25,7 @@ from kittum.app import (
     example_protocols,
     parse_source,
     protocol_source,
-    require_project_lead,
+    require_protocol_draft,
     source_yaml,
 )
 from kittum.core import Id, NotFoundError, Record
@@ -49,7 +54,18 @@ from kittum.protocol import (
     start_draft,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Generator
+
 router = APIRouter(prefix="/api", tags=["protocol"])
+
+Viewer = Annotated[
+    Id,
+    Header(
+        alias="X-Kittum-Reviewer",
+        description="The caller's actor ID. A stand-in until the API has authentication.",
+    ),
+]
 
 type ProtocolSource = dict[str, Any]
 
@@ -146,6 +162,22 @@ def _stale(e: StaleDraft) -> HTTPException:
     )
 
 
+@contextmanager
+def _draft_errors() -> Generator[None]:
+    try:
+        yield
+    except StaleDraft as e:
+        raise _stale(e) from None
+    except ProtocolError as e:
+        raise _invalid(e) from None
+    except NotFoundError as e:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(e)) from None
+    except NotLead as e:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(e)) from None
+    except ProtocolStateError as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from None
+
+
 def _summary(s: StoredProtocol) -> ProtocolVersionSummary:
     return ProtocolVersionSummary(
         id=s.id,
@@ -198,9 +230,10 @@ def validate_protocol(source: ProtocolSource) -> ValidationReport:
 
 
 @router.get("/projects/{project_id}/protocol-draft", operation_id="getProtocolDraft")
-def get_protocol_draft(project_id: Id, ctx: Context) -> ProtocolDraft:
-    """The project's open draft; 404 when none is open."""
-    with ctx.db.transaction() as tx:
+def get_protocol_draft(project_id: Id, viewer: Viewer, ctx: Context) -> ProtocolDraft:
+    """The project's open draft, for any member; 404 when none is open."""
+    with _draft_errors(), ctx.db.transaction() as tx:
+        require_protocol_draft(tx, project_id, viewer, write=False)
         draft = get_draft(tx, project_id)
     if draft is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no draft is open")
@@ -208,10 +241,13 @@ def get_protocol_draft(project_id: Id, ctx: Context) -> ProtocolDraft:
 
 
 @router.post("/projects/{project_id}/protocol-draft", operation_id="startProtocolDraft")
-def start_protocol_draft(project_id: Id, request: DraftStart, ctx: Context) -> ProtocolDraft:
+def start_protocol_draft(
+    project_id: Id, request: DraftStart, viewer: Viewer, ctx: Context
+) -> ProtocolDraft:
     """Open the project's draft, or return the one already open, unchanged. Without a source
     it starts from the published version; 422 if none is published."""
-    with ctx.db.transaction() as tx:
+    with _draft_errors(), ctx.db.transaction() as tx:
+        require_protocol_draft(tx, project_id, viewer, write=True)
         source = request.source
         if source is None:
             try:
@@ -222,12 +258,12 @@ def start_protocol_draft(project_id: Id, request: DraftStart, ctx: Context) -> P
 
 
 @router.put("/projects/{project_id}/protocol-draft", operation_id="saveProtocolDraft")
-def save_protocol_draft(project_id: Id, request: DraftSave, ctx: Context) -> ProtocolDraft:
-    try:
-        with ctx.db.transaction() as tx:
-            return save_draft(tx, project_id, request.revision, request.source)
-    except StaleDraft as e:
-        raise _stale(e) from None
+def save_protocol_draft(
+    project_id: Id, request: DraftSave, viewer: Viewer, ctx: Context
+) -> ProtocolDraft:
+    with _draft_errors(), ctx.db.transaction() as tx:
+        require_protocol_draft(tx, project_id, viewer, write=True)
+        return save_draft(tx, project_id, request.revision, request.source)
 
 
 @router.delete(
@@ -235,12 +271,10 @@ def save_protocol_draft(project_id: Id, request: DraftSave, ctx: Context) -> Pro
     operation_id="discardProtocolDraft",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-def discard_protocol_draft(project_id: Id, revision: int, ctx: Context) -> None:
-    try:
-        with ctx.db.transaction() as tx:
-            discard_draft(tx, project_id, revision)
-    except StaleDraft as e:
-        raise _stale(e) from None
+def discard_protocol_draft(project_id: Id, revision: int, viewer: Viewer, ctx: Context) -> None:
+    with _draft_errors(), ctx.db.transaction() as tx:
+        require_protocol_draft(tx, project_id, viewer, write=True)
+        discard_draft(tx, project_id, revision)
 
 
 @router.post("/projects/{project_id}/protocol-draft/publish", operation_id="publishProtocolDraft")
@@ -249,27 +283,16 @@ def publish_protocol_draft(project_id: Id, request: DraftPublish, ctx: Context) 
     in one transaction. 422 if it does not compile."""
     if ctx.ledger is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "no ledger is configured")
-    try:
-        with ctx.db.transaction() as tx:
-            require_project_lead(tx, project_id, request.approved_by)
-            return publish_draft(
-                tx,
-                project_id,
-                request.revision,
-                request.approved_by,
-                ledger=ctx.ledger,
-                reason=request.reason,
-            )
-    except StaleDraft as e:
-        raise _stale(e) from None
-    except ProtocolError as e:
-        raise _invalid(e) from None
-    except NotFoundError as e:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(e)) from None
-    except NotLead as e:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(e)) from None
-    except ProtocolStateError as e:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from None
+    with _draft_errors(), ctx.db.transaction() as tx:
+        require_protocol_draft(tx, project_id, request.approved_by, write=True)
+        return publish_draft(
+            tx,
+            project_id,
+            request.revision,
+            request.approved_by,
+            ledger=ctx.ledger,
+            reason=request.reason,
+        )
 
 
 @router.get("/projects/{project_id}/protocol", operation_id="getPublishedProtocol")

@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Acceptance, ExtractionReview, Proposal, ReviewField } from "../../data/schema.ts";
 import { run, WorkbenchError } from "../../data/workbench.ts";
+import { useClock } from "../../lib/clock.ts";
 import { formatDateTime } from "../../lib/format.ts";
 import { keyWords } from "../../lib/labels.ts";
 import { Help } from "../../ui/Help.tsx";
@@ -90,6 +91,7 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const clock = useClock();
   // On-screen time per source identity (field, path, and anchor or edited span), so time spent on
   // one source never counts for another.
   const viewed = useRef(new Map<string, number>());
@@ -172,7 +174,7 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
   // viewer forgets what it saw while the page was hidden), never resuming on what it last said.
   const onCurrentVisible = useCallback(
     (isVisible: boolean) => {
-      const now = performance.now();
+      const now = clock.now();
       const open = visible.current;
       if (isVisible) {
         if (open?.key !== sourceKey && !document.hidden)
@@ -182,21 +184,18 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
         visible.current = null;
       }
     },
-    [sourceKey],
+    [sourceKey, clock],
   );
   useEffect(() => {
     const onVisibility = () => {
       const open = visible.current;
       if (!document.hidden || !open) return;
-      viewed.current.set(
-        open.key,
-        (viewed.current.get(open.key) ?? 0) + performance.now() - open.since,
-      );
+      viewed.current.set(open.key, (viewed.current.get(open.key) ?? 0) + clock.now() - open.since);
       visible.current = null;
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, []);
+  }, [clock]);
   // A new selection brings its row and the history under it into view, the row first if both do
   // not fit. The first field is in view on arrival, so nothing scrolls then: the reviewer's own
   // scrolling is never undone by the screen settling.
@@ -210,7 +209,7 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
   }, [field?.id]);
   const viewedMs = () =>
     (viewed.current.get(sourceKey) ?? 0) +
-    (visible.current?.key === sourceKey ? performance.now() - visible.current.since : 0);
+    (visible.current?.key === sourceKey ? clock.now() - visible.current.since : 0);
 
   /** The fields the list shows: with the filter on, the open ones and the one in hand. */
   const listed = (at: number) =>
@@ -331,7 +330,9 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
     const seen = rowsSeen.current;
     // A row's time runs only while the page is visible and a fresh report says it is wholly in
     // the list's view. On the page's return every row waits for a report computed after it: a
-    // report from before (the rows may have scrolled away meanwhile) starts nothing.
+    // report from before (the rows may have scrolled away meanwhile) starts nothing. `shownSince`
+    // is on the page's own time scale, which the reports' `time` is on; the time a row counts
+    // comes from the clock.
     let shownSince = document.hidden ? Infinity : 0;
     const start = (id: string, now: number) => {
       const row = seen.get(id) ?? { ms: 0, since: null };
@@ -343,7 +344,7 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
     };
     const observer = new IntersectionObserver(
       (entries) => {
-        const now = performance.now();
+        const now = clock.now();
         for (const entry of entries) {
           const id = (entry.target as HTMLElement).dataset["fieldId"] ?? "";
           const whole = entry.isIntersecting && entry.intersectionRatio >= 0.99;
@@ -359,14 +360,14 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
         .map((id) => rows.current.get(id))
         .filter((el): el is HTMLElement => el !== undefined);
     const onVisibility = () => {
-      const now = performance.now();
       if (document.hidden) {
         shownSince = Infinity;
+        const now = clock.now();
         for (const id of groupKey.split(",")) stop(id, now);
         return;
       }
       // Observing afresh makes the observer report each row as it is now.
-      shownSince = now;
+      shownSince = performance.now();
       for (const el of tracked()) {
         observer.unobserve(el);
         observer.observe(el);
@@ -381,11 +382,11 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
       observer.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [groupKey]);
+  }, [groupKey, clock]);
   const rowViewedMs = (id: string) => {
     const row = rowsSeen.current.get(id);
     if (!row) return 0;
-    return row.ms + (row.since !== null ? performance.now() - row.since : 0);
+    return row.ms + (row.since !== null ? clock.now() - row.since : 0);
   };
   const acceptGroup = async () => {
     if (!groupable.length || busy) return;

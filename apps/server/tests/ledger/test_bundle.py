@@ -248,35 +248,40 @@ ADDRESS = "librarian@example.org"
 
 @dataclass
 class PlantingExporter:
-    """Writes the contact address into one file of the bundle, as a bug elsewhere might."""
+    """Writes the contact address, as `written`, into one file of the bundle, as a bug elsewhere
+    might."""
 
     where: str
     pdf: str = ""
+    written: str = ADDRESS
     name: str = "planted"
 
     def export(self, tx: Tx, project_id: Id, cutoff_seq: int, bundle: BundleWriter) -> None:  # noqa: ARG002
         if self.where == "report":
-            bundle.file("reports/sources.md", f"# Sources\n\nAsked as {ADDRESS}.\n".encode())
+            bundle.file("reports/sources.md", f"# Sources\n\nAsked as {self.written}.\n".encode())
         elif self.where == "table":
             bundle.table("source_request", ["url"])
             bundle.insert(
-                "source_request", [{"url": f"https://x.example.org/?email={quote_plus(ADDRESS)}"}]
+                "source_request",
+                [{"url": f"https://x.example.org/?email={quote_plus(self.written)}"}],
             )
         else:
             bundle.artifact(self.pdf, media_type="application/pdf")
 
 
+@pytest.mark.parametrize("written", [ADDRESS, ADDRESS.upper(), "Librarian@Example.ORG"])
 @pytest.mark.parametrize(
     ("where", "named"),
     [("report", "reports/sources.md"), ("table", "kittum.sqlite"), ("artifact", None)],
 )
 def test_a_bundle_with_a_private_value_in_any_file_is_not_sealed(
-    store: Harness, tmp_path: Path, where: str, named: str | None
+    store: Harness, tmp_path: Path, where: str, named: str | None, written: str
 ) -> None:
+    """The value counts in any letter case: a mail server or a PDF writer may print it so."""
     project, actor = store.new_project()
     store.append(project, actor, 2)
     artifacts = FilesystemStore(tmp_path / "store")
-    pdf = artifacts.put(b"%PDF-1.7\n% sent by " + ADDRESS.encode() + b"\n")
+    pdf = artifacts.put(b"%PDF-1.7\n% sent by " + written.encode() + b"\n")
     out = tmp_path / "bundle"
 
     with pytest.raises(SealRefused) as refused:
@@ -289,7 +294,7 @@ def test_a_bundle_with_a_private_value_in_any_file_is_not_sealed(
             signer=KEY,
             actor_id=actor,
             ledger=store.ledger,
-            exporters=[PlantingExporter(where, pdf)],
+            exporters=[PlantingExporter(where, pdf, written)],
             clock=store.clock,
             private=(ADDRESS, "some-api-key"),
         )

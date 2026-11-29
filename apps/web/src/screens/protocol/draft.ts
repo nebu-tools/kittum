@@ -7,7 +7,7 @@ import { useRouter } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { ProtocolDraft, StoredProtocol } from "../../data/schema.ts";
-import type { Workbench } from "../../data/workbench.ts";
+import type { Caller, Workbench } from "../../data/workbench.ts";
 import { run, WorkbenchError } from "../../data/workbench.ts";
 import { failure } from "../../ui/Form.tsx";
 
@@ -45,7 +45,9 @@ export interface Draft {
 
 const isConflict = (e: unknown) => e instanceof WorkbenchError && e.reason === "conflict";
 
-export function useDraft(workbench: Workbench, projectId: string): Draft {
+/** The open draft for `caller`. Any member reads it; the server lets only a lead write it. */
+export function useDraft(workbench: Workbench, caller: Caller): Draft {
+  const { projectId, as } = caller;
   const router = useRouter();
   const [status, setStatus] = useState<DraftState>({ state: "loading" });
   const [opened, setOpened] = useState<Draft["opened"]>(null);
@@ -62,13 +64,13 @@ export function useDraft(workbench: Workbench, projectId: string): Draft {
    * draft where the lead left it. */
   const stale = useCallback(
     async (at: number | null) => {
-      const newer = await run(workbench.openDraft(projectId)).catch(() => null);
+      const newer = await run(workbench.openDraft({ projectId, as })).catch(() => null);
       if (newer !== null && newer.revision === at) return false;
       conflicted.current = true;
       setStatus({ state: "conflict", newer });
       return true;
     },
-    [workbench, projectId],
+    [workbench, projectId, as],
   );
 
   /** Save what is pending, and what the lead types while that save runs, one save at a time. */
@@ -83,13 +85,23 @@ export function useDraft(workbench: Workbench, projectId: string): Draft {
           let saved: ProtocolDraft;
           if (revision.current === null) {
             saved = await run(
-              workbench.startDraft({ projectId, source: next.source, baseRevisionId: next.base }),
+              workbench.startDraft({
+                projectId,
+                as,
+                source: next.source,
+                baseRevisionId: next.base,
+              }),
             );
             // Someone else opened a draft first: theirs is the one open.
             if (saved.source !== next.source) return void (await stale(null));
           } else {
             saved = await run(
-              workbench.saveDraft({ projectId, revision: revision.current, source: next.source }),
+              workbench.saveDraft({
+                projectId,
+                as,
+                revision: revision.current,
+                source: next.source,
+              }),
             );
           }
           revision.current = saved.revision;
@@ -106,11 +118,11 @@ export function useDraft(workbench: Workbench, projectId: string): Draft {
     })();
     saving.current = done;
     return done;
-  }, [workbench, projectId, stale]);
+  }, [workbench, projectId, as, stale]);
 
   useEffect(() => {
     let live = true;
-    run(workbench.openDraft(projectId)).then(
+    run(workbench.openDraft({ projectId, as })).then(
       (found) => {
         if (!live) return;
         revision.current = found?.revision ?? null;
@@ -129,7 +141,7 @@ export function useDraft(workbench: Workbench, projectId: string): Draft {
       window.clearTimeout(timer.current);
       if (pending.current && !conflicted.current) void save().catch(() => undefined);
     };
-  }, [workbench, projectId, save]);
+  }, [workbench, projectId, as, save]);
 
   const change = useCallback(
     (source: string, base: string | null) => {
@@ -181,7 +193,7 @@ export function useDraft(workbench: Workbench, projectId: string): Draft {
     const at = revision.current;
     if (at !== null) {
       try {
-        await run(workbench.discardDraft({ projectId, revision: at }));
+        await run(workbench.discardDraft({ projectId, as, revision: at }));
       } catch (e) {
         if (isConflict(e)) await stale(at);
         throw e;

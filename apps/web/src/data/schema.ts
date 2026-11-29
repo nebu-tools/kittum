@@ -71,6 +71,11 @@ export type IdentityRevision = KittumApi.IdentityRevision;
 export type LedgerSummary = KittumApi.LedgerSummary;
 export type RenderedReport = KittumApi.RenderedArtifact;
 export type SealedBundle = KittumApi.SealedBundle;
+export type SealRefusal = KittumApi.SealRefusal;
+/** A sealed bundle, or the seal scan's refusal of one of its files. */
+export type SealOutcome =
+  | { readonly sealed: SealedBundle; readonly refused?: undefined }
+  | { readonly refused: SealRefusal; readonly sealed?: undefined };
 
 // The audit trail: the ledger as the methods lead reads it.
 export type RecordTrace = KittumApi.RecordTrace;

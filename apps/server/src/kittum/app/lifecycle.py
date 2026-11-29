@@ -40,7 +40,7 @@ from kittum.documents import PyMuPDFParser, derive, get_document, get_layer
 from kittum.documents import ingest as ingest_pdf
 from kittum.judge import register_config
 from kittum.ledger import EventDraft
-from kittum.people import Member, MemberRole, is_lead, members, record_roles
+from kittum.people import Member, MemberRole, is_lead, members, record_roles, roles_of
 from kittum.protocol import (
     ScreeningMode,
     StoredProtocol,
@@ -884,6 +884,24 @@ def require_project_lead(tx: Tx, project_id: Id, actor_id: Id) -> None:
     the project's leads. Until the API has authentication the actor is the caller's claim."""
     if not is_lead(tx, project_id, actor_id):
         raise NotLead(f"only the project's methods lead may do this; {actor_id} is not one")
+
+
+PROTOCOL_EDITORS: frozenset[MemberRole] = frozenset({"lead"})
+"""The roles that may start, save, discard, and publish the project's protocol draft."""
+
+
+def require_protocol_draft(tx: Tx, project_id: Id, actor_id: Id, *, write: bool) -> None:
+    """The one rule for the protocol draft (DESIGN.md, "Protocol"). A member of the project may
+    read it; a member in one of `PROTOCOL_EDITORS` may also start, save, discard, and publish it
+    (`write`), and anyone else on the project gets `NotLead`. Someone who is not on the project is
+    told it does not exist (`NotFoundError`), as for a project there is none of."""
+    roles = roles_of(tx, project_id, actor_id)
+    if not roles:
+        raise NotFoundError(f"project {project_id} not found")
+    if write and PROTOCOL_EDITORS.isdisjoint(roles):
+        raise NotLead(
+            f"only the project's methods lead may edit the protocol; {actor_id} is not one"
+        )
 
 
 def require_lead(tx: Tx, project_id: Id, actor_id: Id) -> None:

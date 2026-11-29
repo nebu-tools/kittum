@@ -1,13 +1,14 @@
 // The published protocol (DESIGN.md, "Protocol"): the questions, the outcomes, and per search
 // topic its screening mode, audit plan, sources, and criteria. Every heading uses the shared
 // words for core concepts. The methods lead writes versions in the form or as YAML, into the
-// project's one open draft, and publishes them.
+// project's one open draft, and publishes them. Any other member reads the open draft read-only.
 import { useRouteContext } from "@tanstack/react-router";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
-import type { Criterion, SearchTopic } from "../../data/schema.ts";
+import type { Criterion, ProtocolSource, SearchTopic } from "../../data/schema.ts";
 import { run } from "../../data/workbench.ts";
+import type { Workbench } from "../../data/workbench.ts";
 import { formatDate } from "../../lib/format.ts";
 import { modeLabel, revealLabel } from "../../lib/labels.ts";
 import { Button } from "../../ui/Button.tsx";
@@ -81,8 +82,8 @@ const openAt = (opened: Draft["opened"]): Writing => {
 
 export function ProtocolScreen() {
   const { workbench } = useRouteContext({ from: "/p/$projectId" });
-  const { project, protocol, has } = useProject();
-  const draft = useDraft(workbench, project.id);
+  const { project, protocol, has, me } = useProject();
+  const draft = useDraft(workbench, { projectId: project.id, as: me.actor_id });
   // The draft's epoch the views opened, to open it again when the server's text replaces theirs.
   const [openedAt, setOpenedAt] = useState<number | null>(null);
   const [editing, setEditing] = useState(false);
@@ -106,12 +107,23 @@ export function ProtocolScreen() {
     setFormReady(current.ready);
   }, []);
   const lead = has("lead");
+  const drafting = draft.opened !== null;
   useKeys((event) => {
-    if (event.key !== "v" || !lead || editing || !protocol) return false;
+    if (event.key !== "v" || editing) return false;
+    if (lead ? !protocol : !drafting) return false;
     setEditing(true);
     setNotice(null);
     return true;
   });
+  if (!lead && editing && draft.opened) {
+    return (
+      <ReadOnlyDraft
+        workbench={workbench}
+        source={draft.opened.source}
+        onBack={protocol ? () => setEditing(false) : null}
+      />
+    );
+  }
   if (lead && (editing || !protocol)) {
     const published = (message: string) => {
       setEditing(false);
@@ -274,6 +286,13 @@ export function ProtocolScreen() {
             Every decision reads the published protocol, so screening waits for it. The methods lead
             writes and publishes it here, and the ledger records their approval.
           </p>
+          {drafting ? (
+            <p className="mt-5">
+              <Button keys={["v"]} onClick={() => setEditing(true)}>
+                Read the open draft
+              </Button>
+            </p>
+          ) : null}
         </div>
       </section>
     );
@@ -282,12 +301,59 @@ export function ProtocolScreen() {
     <Published
       notice={notice}
       lead={lead}
-      drafting={draft.opened !== null}
+      drafting={drafting}
       onWrite={() => {
         setEditing(true);
         setNotice(null);
       }}
     />
+  );
+}
+
+/** The open draft for a member who may not edit it: its text as YAML, and why it is read-only. */
+function ReadOnlyDraft({
+  workbench,
+  source,
+  onBack,
+}: {
+  workbench: Workbench;
+  source: string;
+  onBack: (() => void) | null;
+}) {
+  // The form saves the draft as JSON; it reads better as the YAML the lead would see.
+  const [yaml, setYaml] = useState<{ readonly of: string; readonly text: string } | null>(null);
+  useEffect(() => {
+    if (!formDoc(source)) return;
+    let live = true;
+    run(workbench.protocolYaml(JSON.parse(source) as ProtocolSource)).then(
+      (text) => live && setYaml({ of: source, text }),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [workbench, source]);
+  const text = yaml?.of === source ? yaml.text : source;
+  return (
+    <section className="flex h-full min-h-0 flex-col bg-paper" aria-label="Open draft">
+      <div className="flex min-h-9 items-center gap-3 border-b border-rule-strong bg-sheet px-4 py-1.5 text-sm">
+        <p data-testid="draft-read-only" className="min-w-0 flex-1 text-ink-2">
+          Read only: only the methods lead may edit the protocol, so you see the open draft as they
+          last saved it.
+        </p>
+        {onBack ? (
+          <Button kind="quiet" size="sm" onClick={onBack}>
+            Back to the published version
+          </Button>
+        ) : null}
+      </div>
+      <pre
+        data-testid="draft-text"
+        className="min-h-0 flex-1 overflow-auto bg-sheet px-5 py-4 font-mono text-[13px] leading-[20px] whitespace-pre-wrap text-ink"
+      >
+        {text}
+      </pre>
+    </section>
   );
 }
 
@@ -387,10 +453,14 @@ function Published({
                   {protocol.published_at ? `, published ${formatDate(protocol.published_at)}` : ""}.
                 </p>
               </div>
-              {lead ? (
+              {lead || drafting ? (
                 <span className="ml-auto shrink-0">
                   <Button keys={["v"]} onClick={onWrite}>
-                    {drafting ? "Open the draft" : "Write a new version"}
+                    {!lead
+                      ? "Read the open draft"
+                      : drafting
+                        ? "Open the draft"
+                        : "Write a new version"}
                   </Button>
                 </span>
               ) : null}

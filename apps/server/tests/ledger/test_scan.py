@@ -61,8 +61,9 @@ def figure_pdf(source_name: str) -> bytes:
         return document.convert_to_pdf()
 
 
-def test_a_value_in_the_text_of_a_pdf_figure_is_found() -> None:
-    pdf = figure_pdf(f"PubMed, asked as {ADDRESS}")
+@pytest.mark.parametrize("written", [ADDRESS, ADDRESS.upper()])
+def test_a_value_in_the_text_of_a_pdf_figure_is_found(written: str) -> None:
+    pdf = figure_pdf(f"PubMed, asked as {written}")
     assert not MATCHER.holds(pdf)  # not in the file as it is: the text is compressed
     assert _holds(pdf)
     assert not _holds(figure_pdf("PubMed"))

@@ -1,7 +1,7 @@
 """The rule for configured keys and passwords, and the refusal to start that enforces it.
 
 Every key and password must be at least 12 characters long, not a common password, and not part
-of what Kittum itself sends. The server, the worker, the CLI and recording all refuse to start
+of what Kittum itself sends, in any letter case. The server, the worker, the CLI and recording all refuse to start
 otherwise, with a message that names the setting and the rule, and never the value.
 """
 
@@ -50,6 +50,18 @@ REFUSED = [
         "KITTUM_OPENALEX_API_KEY",
         "example.invalid",
         id="part-of-what-kittum-sends",
+    ),
+    pytest.param(
+        replace(BASE, database_url="postgresql://kittum:PassWord1234@db/kittum"),
+        "the database password in KITTUM_DATABASE_URL",
+        "PassWord1234",
+        id="common-in-another-case",
+    ),
+    pytest.param(
+        replace(BASE, core_api_key="EXAMPLE.INVALID"),
+        "KITTUM_CORE_API_KEY",
+        "EXAMPLE.INVALID",
+        id="part-of-what-kittum-sends-in-another-case",
     ),
 ]
 

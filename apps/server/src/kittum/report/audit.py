@@ -1359,6 +1359,26 @@ def referenced(tx: Tx, project_id: Id, sha256: str, store: ArtifactStore | None 
     return row is not None or named_by_calls(tx, project_id, sha256, store)
 
 
+def artifact_origin(
+    tx: Tx, project_id: Id, sha256: str, *, ledger: Ledger | None = None
+) -> str | None:
+    """What an artifact is in the review, in the audit trail's words: its label and the first
+    ledger event that names it, such as "Raw response, from ledger event 4: Morgan imported
+    ...". None when no event names it."""
+    row = tx.execute(
+        "select seq from audit_event where project_id = %s and strpos(payload::text, %s) > 0"
+        " order by seq limit 1",
+        (project_id, f'"{sha256}"'),
+    ).fetchone()
+    if row is None:
+        return None
+    ledger = ledger or PostgresLedger()
+    (event,) = ledger.events(tx, project_id, after_seq=row["seq"] - 1, through_seq=row["seq"])
+    described = _describe(event, _Names(tx, project_id, None), None)
+    label = next((a.label for a in described.artifacts if a.sha256 == sha256), "A file")
+    return f"{label}, from ledger event {event.seq}: {described.summary}"
+
+
 # Cutoffs by name, and the review as of one.
 
 

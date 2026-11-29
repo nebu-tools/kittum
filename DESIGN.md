@@ -141,9 +141,16 @@ A project has one open draft of its next version, shared by everyone who edits i
 saves it as the lead types. Each save names the revision it was written on, and a save, discard, or
 publication on an older revision is refused with the draft as it is now, so no edit overwrites one
 its author has not seen. A draft is not part of the review's record: saving one appends nothing to
-the ledger, and no sealed bundle holds any of it. Publishing it, which only a lead may do, is one
-transaction: it writes the content-addressed version, appends `protocol.published`, and deletes
-the draft. The server assigns the label. The first version keeps the label it was written with;
+the ledger, and no sealed bundle holds any of it.
+
+Who may do what with the draft follows from the project roles (lead, reviewer, auditor,
+adjudicator). Only the lead's role may edit the protocol, so only a lead may start, save, discard,
+or publish the draft. Any other member may read it, and the workbench shows it to them read-only
+and says why. Someone who is not a member gets the answer a project they cannot see gives: not
+found. The server checks this in one place for every draft request (`require_protocol_draft`).
+
+Publishing the draft is one transaction: it writes the content-addressed version, appends
+`protocol.published`, and deletes the draft. The server assigns the label. The first version keeps the label it was written with;
 each later one counts up the last number of the version in force (0.3 to 0.4, 1.9 to 1.10). A
 version the same as the one in force apart from its label is refused.
 
@@ -675,6 +682,14 @@ The deliverable is "the result plus the database". Kittum seals a bundle at even
 - `verify`, a small offline tool. It checks signatures, chain continuity, artifact hashes, count
   reconciliation, that every accepted value has an anchor, and that the extracted values in
   `reports/extraction/` match the acceptances in the ledger.
+
+Before the seal, every file is scanned for the deployment's private values
+([Sources](docs/sources.md), "Sealed bundles"). A file that holds one, or that the scan cannot read
+through, stops the seal. The lead is told the file, what it is (the audit trail's name for it and
+the ledger event that brought it in), and the reason. An artifact cannot be replaced, because the
+ledger names it by hash, but the lead may seal again without it: the bundle then lists it as a
+restricted artifact, by hash with the lead's reason. A file Kittum writes itself, such as
+`kittum.sqlite` or a report, cannot be left out.
 
 The acceptance test for the bundle: pick any cell in an exported results table and trace it to the
 accepted value, its PDF regions, and the human approval.

@@ -59,10 +59,12 @@ def publish_through_api(
     reason: str | None = None,
 ) -> dict[str, Any]:
     """Open the project's draft with `source`, YAML text or JSON data, and publish it, as the
-    workbench does. Returns the published version."""
+    workbench does, as the lead `approved_by`. Returns the published version."""
     text = source if isinstance(source, str) else json.dumps(source, default=str)
     draft_url = f"/api/projects/{project_id}/protocol-draft"
-    draft = client.post(draft_url, json={"source": text})
+    draft = client.post(
+        draft_url, json={"source": text}, headers={"X-Kittum-Reviewer": str(approved_by)}
+    )
     assert draft.status_code == 200, draft.text
     assert draft.json()["source"] == text, "a draft was already open"
     body = {"revision": draft.json()["revision"], "approved_by": approved_by, "reason": reason}

@@ -267,7 +267,10 @@ def test_resolve_refuses_a_layer_of_another_document(pg):
         resolve(anchor, revised)
     with pytest.raises(DifferentDocument):
         remap(pg, anchor, revised)
-    assert pg.execute("select count(*) as n from anchor_mapping").fetchone() == {"n": 0}
+    mapped = pg.execute(
+        "select count(*) as n from anchor_mapping where old_anchor_id = %s", (anchor.id,)
+    ).fetchone()
+    assert mapped == {"n": 0}  # nothing was mapped from it
 
 
 def test_part_of_a_sideways_word_is_cut_along_its_reading_direction(

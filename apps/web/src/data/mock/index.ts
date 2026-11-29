@@ -55,6 +55,8 @@ export interface MockOptions {
   readonly latency?: Partial<Record<"queue" | "decide" | "page" | "other", number>>;
   /** Overrides the stage's reveal setting. */
   readonly reveal?: RevealSetting;
+  /** Page loads wait for this, so a test decides when the pages arrive. */
+  readonly pagesUntil?: Promise<void>;
   /** Pages whose image URL is broken, to exercise the failed-image path. */
   readonly brokenPages?: ReadonlyArray<number>;
   /** Receives every call, for tests. */
@@ -577,6 +579,7 @@ export const makeMockWorkbench = (
       Effect.gen(function* () {
         options.log?.("page", { layerId: pageLayer.id, page });
         yield* wait("page");
+        if (options.pagesUntil) yield* Effect.promise(() => options.pagesUntil!);
         const size = layer.pages.find((p) => p.page === page);
         const load = pageWords[`./fixtures/abc06/words/${page}.json`];
         const image = pageImages[`./fixtures/abc06/pages/${page}.png`];
