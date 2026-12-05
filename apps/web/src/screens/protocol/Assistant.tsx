@@ -214,6 +214,7 @@ export function Assistant({
   const [failed, setFailed] = useState<AssistOutcome | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [counts, setCounts] = useState<ReadonlyMap<string, Counted>>(new Map());
+  const [publishReason, setPublishReason] = useState("");
 
   const reload = useCallback(
     async (select?: string) => {
@@ -512,6 +513,8 @@ export function Assistant({
               <Publish
                 versionLabel={protocol?.next_label ?? working.doc.version_label}
                 inForce={protocol?.protocol.version_label ?? null}
+                reason={publishReason}
+                onReasonChange={setPublishReason}
                 before={[
                   ...(issues.length
                     ? [
@@ -550,6 +553,8 @@ export function Assistant({
               <Publish
                 versionLabel={protocol?.next_label ?? docOf(current).version_label}
                 inForce={protocol?.protocol.version_label ?? null}
+                reason={publishReason}
+                onReasonChange={setPublishReason}
                 before={["Accept the suggested changes you want, or leave them all."]}
               />
             </>
@@ -561,10 +566,13 @@ export function Assistant({
                 <Publish
                   versionLabel={protocol?.next_label ?? docOf(current).version_label}
                   inForce={protocol?.protocol.version_label ?? null}
+                  reason={publishReason}
+                  onReasonChange={setPublishReason}
                   onPublish={async (reason) => {
                     const stored = await run(
                       workbench.publishRevision({ ...caller, revisionId: current.id, reason }),
                     );
+                    setPublishReason("");
                     await router.invalidate();
                     const written = current.ai_parts?.length ?? 0;
                     onPublished(
@@ -576,11 +584,12 @@ export function Assistant({
                   }}
                 />
               </div>
-              <FormLinks doc={shown.doc} />
-              <Compare key={current.id} revision={current} revisions={revisions} />
             </>
           ) : null}
-          {working || current?.kind === "suggestion" ? <FormLinks doc={shown.doc} /> : null}
+          {working || current ? <FormLinks doc={shown.doc} /> : null}
+          {!working && current && current.kind !== "suggestion" ? (
+            <Compare key={current.id} revision={current} revisions={revisions} />
+          ) : null}
         </aside>
       </div>
     </div>
@@ -2834,6 +2843,8 @@ function WordDiff({ before, after }: { before: string; after: string }) {
 function Publish({
   versionLabel,
   inForce,
+  reason,
+  onReasonChange,
   before = [],
   onPublish,
 }: {
@@ -2842,11 +2853,13 @@ function Publish({
   versionLabel: string;
   /** The label of the version in force, or null before the first publication. */
   inForce: string | null;
+  /** Draft approval reason kept in the parent so saving a revision does not clear it. */
+  reason: string;
+  onReasonChange: (value: string) => void;
   /** What to do before this draft can be published at all, in order. */
   before?: ReadonlyArray<string>;
   onPublish?: (reason: string | null) => Promise<void>;
 }) {
-  const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const steps = [...before, ...(reason.trim() ? [] : ["Write the reason for this version."])];
@@ -2871,7 +2884,7 @@ function Publish({
         <TextArea
           rows={2}
           value={reason}
-          onChange={(e) => setReason(e.currentTarget.value)}
+          onChange={(e) => onReasonChange(e.currentTarget.value)}
           className="resize-y"
         />
       </Field>

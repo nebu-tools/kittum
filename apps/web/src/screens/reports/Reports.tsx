@@ -15,6 +15,7 @@ import type {
   LedgerSummary,
   Milestone,
   PrismaFlow,
+  ProtocolVersion,
   RenderedReport,
   RunListing,
   SealedBundle,
@@ -26,11 +27,13 @@ import { revealLabel } from "../../lib/labels.ts";
 import { Button } from "../../ui/Button.tsx";
 import { EmptyState } from "../../ui/Empty.tsx";
 import { Field, TextInput } from "../../ui/Form.tsx";
+import { Help } from "../../ui/Help.tsx";
 import { useKeys } from "../../ui/keys.ts";
 import { Page } from "../../ui/Page.tsx";
 import { JUDGEMENTS, Status, VERDICTS, WAITS } from "../../ui/Status.tsx";
 import type { Term } from "../../ui/Status.tsx";
 import { LEAD_ONLY, useProject } from "../project.tsx";
+import { shortLabel } from "../screening/criteria.ts";
 import { DisclosureSection } from "./Disclosure.tsx";
 import type { Disclosure } from "./Disclosure.tsx";
 import { seenBefore, split, STAGES } from "./disclosure.ts";
@@ -179,7 +182,7 @@ const rendered = (target: Target) => (m: Milestone) =>
 
 export function ReportsScreen() {
   const { workbench } = useRouteContext({ from: "/p/$projectId" });
-  const { project, me, seesLeadData, scopeLabel } = useProject();
+  const { project, protocol, me, seesLeadData, scopeLabel } = useProject();
   const lead = seesLeadData;
   const caller = { projectId: project.id, as: me.actor_id };
   const names = new Map(project.members.map((m) => [m.actor_id, m.display_name]));
@@ -580,7 +583,14 @@ export function ReportsScreen() {
                 id="prisma"
                 title="PRISMA 2020 flow"
                 what="One flow diagram per question, as SVG, with the counts behind it."
-                now={<PrismaNow asOf={overview.asOf} scopeLabel={scopeLabel} />}
+                now={
+                  <PrismaNow
+                    asOf={overview.asOf}
+                    protocol={protocol}
+                    projectId={project.id}
+                    scopeLabel={scopeLabel}
+                  />
+                }
                 state={<FreshnessLine f={state.prisma} integrity={integrity} />}
                 stored={stored.prisma}
                 fetchFile={fetchFile}
@@ -734,6 +744,8 @@ export function ReportsScreen() {
           svg={svg}
           scope={scopeLabel(flow.scope_id)}
           integrity={integrity(flow.cutoff_seq)}
+          missingReasons={missingExclusionReasons([flow], protocol)}
+          projectId={project.id}
         />
       ))}
       {disclosure ? (
@@ -873,13 +885,7 @@ function OutputRow({
       data-testid={`report-card-${id}`}
     >
       <td className="py-3 pr-6 whitespace-nowrap">
-        <span className="font-medium">{title}</span>{" "}
-        <abbr
-          title={what}
-          className="inline-flex size-[18px] cursor-help items-center justify-center rounded-full border border-rule-strong text-2xs font-semibold text-ink-2 no-underline"
-        >
-          ?
-        </abbr>
+        <span className="font-medium">{title}</span> <Help text={what} />
       </td>
       <td className="py-3 pr-6 text-sm">{now}</td>
       <td className="py-3 pr-6 text-sm" data-testid="report-state">
@@ -984,12 +990,41 @@ function Pending({ value, failed }: { value: unknown; failed: string }) {
   return <span className="text-ink-2">{value === undefined ? "Counting." : failed}</span>;
 }
 
+/** Criteria used as full-text exclusion reasons in `flows` whose protocol entry has no
+ * `exclusion_reason` text yet. */
+function missingExclusionReasons(
+  flows: ReadonlyArray<PrismaFlow>,
+  protocol: ProtocolVersion | null,
+): ReadonlyArray<string> {
+  if (!protocol) return [];
+  const seen = new Set<string>();
+  const missing: string[] = [];
+  for (const flow of flows) {
+    const topic = protocol.protocol.topics.find((t) => t.id === flow.topic_id);
+    if (!topic) continue;
+    for (const r of flow.exclusion_reasons) {
+      if (r.criterion_id === "unstated" || seen.has(r.criterion_id)) continue;
+      seen.add(r.criterion_id);
+      const index = topic.criteria.findIndex((c) => c.id === r.criterion_id);
+      const criterion = topic.criteria[index];
+      if (criterion && !criterion.exclusion_reason?.trim()) {
+        missing.push(`${index + 1} ${shortLabel(criterion)}`);
+      }
+    }
+  }
+  return missing;
+}
+
 /** The flow now, in one line, and its open work in a second. */
 function PrismaNow({
   asOf,
+  protocol,
+  projectId,
   scopeLabel,
 }: {
   asOf: AsOf | null | undefined;
+  protocol: ProtocolVersion | null;
+  projectId: string;
   scopeLabel: (id: string) => string;
 }) {
   if (!asOf) return <Pending value={asOf} failed="Kittum could not count the flow just now." />;
@@ -997,6 +1032,7 @@ function PrismaNow({
     return <span className="text-ink-2">No protocol is published yet.</span>;
   const open = openWork(asOf.flows);
   const failing = asOf.flows.flatMap((f) => f.checks).filter((c) => !c.holds).length;
+  const missing = missingExclusionReasons(asOf.flows, protocol);
   const only = asOf.flows.length === 1 ? asOf.flows[0] : undefined;
   return (
     <>
@@ -1016,6 +1052,19 @@ function PrismaNow({
         </span>
       ) : null}
       {open.length ? <span className="block text-ink-2">Open: {open.join(", ")}</span> : null}
+      {missing.length ? (
+        <span className="mt-0.5 block text-xs text-ink-2" data-testid="prisma-missing-reasons">
+          Before publication, fill the exclusion reason in the{" "}
+          <Link
+            to="/p/$projectId/protocol"
+            params={{ projectId }}
+            className="text-petrol underline decoration-petrol/40 underline-offset-2"
+          >
+            protocol
+          </Link>{" "}
+          for {missing.join(", ")}.
+        </span>
+      ) : null}
     </>
   );
 }
@@ -1196,12 +1245,16 @@ function PrismaSection({
   svg,
   scope,
   integrity,
+  missingReasons,
+  projectId,
 }: {
   anchor?: string | undefined;
   flow: PrismaFlow;
   svg: Diagram | null;
   scope: string;
   integrity: Integrity | null;
+  missingReasons: ReadonlyArray<string>;
+  projectId: string;
 }) {
   const [large, setLarge] = useState(false);
   const [fit, setFit] = useState(true);
@@ -1210,7 +1263,7 @@ function PrismaSection({
   const failing = flow.checks.filter((c) => !c.holds);
   const open = openWork([flow]);
   const size = fit
-    ? "[&>svg]:h-auto [&>svg]:max-h-[calc(100vh-14rem)] [&>svg]:w-auto [&>svg]:max-w-full"
+    ? "[&>svg]:h-auto [&>svg]:max-h-[calc(100vh-9rem)] [&>svg]:w-auto [&>svg]:max-w-full"
     : "[&>svg]:h-auto [&>svg]:w-full";
   return (
     <section id={anchor} className={SECTION} data-testid="prisma-flow" data-scope={flow.scope_id}>
@@ -1236,7 +1289,7 @@ function PrismaSection({
                 type="button"
                 aria-pressed={fit === value}
                 onClick={() => setFit(value)}
-                className={`h-8 px-3 text-sm font-medium ${
+                className={`h-9 px-4 text-sm font-medium ${
                   fit === value ? "bg-petrol-wash text-petrol" : "text-ink-2 hover:text-ink"
                 }`}
               >
@@ -1293,6 +1346,23 @@ function PrismaSection({
           )}
         </li>
       </ul>
+      {missingReasons.length > 0 ? (
+        <p
+          className="mt-3 rounded-[4px] bg-sheet-2 px-3.5 py-2 text-sm text-ink-2"
+          data-testid="prisma-reason-prompt"
+        >
+          Before publication, fill in the exclusion reason in the{" "}
+          <Link
+            to="/p/$projectId/protocol"
+            params={{ projectId }}
+            className="font-medium text-petrol underline decoration-petrol/40 underline-offset-2"
+          >
+            protocol
+          </Link>{" "}
+          for {missingReasons.join(", ")} so the figure prints your exact wording instead of a
+          derived fallback.
+        </p>
+      ) : null}
       <div className="mt-4">
         {svg && file ? (
           <Dialog.Root open={large} onOpenChange={setLarge}>

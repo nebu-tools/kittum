@@ -147,7 +147,11 @@ export function useDraft(workbench: Workbench, caller: Caller): Draft {
     (source: string, base: string | null) => {
       pending.current = { source, base };
       if (conflicted.current) return;
-      setStatus((s) => (s.state === "saving" ? s : { state: "unsaved", error: null }));
+      setStatus((s) =>
+        s.state === "saving" || (s.state === "unsaved" && s.error === null)
+          ? s
+          : { state: "unsaved", error: null },
+      );
       window.clearTimeout(timer.current);
       timer.current = window.setTimeout(() => void save().catch(() => undefined), QUIET_MS);
     },

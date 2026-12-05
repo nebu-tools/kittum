@@ -188,6 +188,106 @@ export const placeQuote = (title: string, text: string, span: QuoteSpan | null |
 const METHODS = /method|design|participants|patients and/i;
 const TRAILING = /funding|registration|translation|impact and/i;
 
+// Standard structured-abstract heading vocabulary (NLM/MEDLINE/Cochrane). Only words in this
+// set are lowercased when normalizing ALL-CAPS headings, so scientific acronyms such as DNA, HIV,
+// RCT, ICU, or COVID-19 stay uppercase.
+const SECTION_WORDS = new Set([
+  "abstract",
+  "aim",
+  "aims",
+  "analysis",
+  "and",
+  "at",
+  "background",
+  "by",
+  "clinical",
+  "comparator",
+  "comparison",
+  "conclusion",
+  "conclusions",
+  "context",
+  "data",
+  "design",
+  "discussion",
+  "dissemination",
+  "eligibility",
+  "ethics",
+  "exposure",
+  "exposures",
+  "findings",
+  "for",
+  "from",
+  "funding",
+  "impact",
+  "implications",
+  "in",
+  "interpretation",
+  "intervention",
+  "interventions",
+  "introduction",
+  "limitations",
+  "main",
+  "materials",
+  "measure",
+  "measurements",
+  "measures",
+  "method",
+  "methodology",
+  "methods",
+  "objective",
+  "objectives",
+  "of",
+  "on",
+  "outcome",
+  "outcomes",
+  "participants",
+  "patients",
+  "population",
+  "primary",
+  "purpose",
+  "rationale",
+  "registration",
+  "relevance",
+  "result",
+  "results",
+  "search",
+  "secondary",
+  "selection",
+  "setting",
+  "settings",
+  "significance",
+  "sources",
+  "statistical",
+  "study",
+  "subjects",
+  "summary",
+  "synthesis",
+  "the",
+  "to",
+  "translation",
+  "trial",
+  "with",
+]);
+
+/** Calm sentence case for ALL-CAPS abstract section labels (e.g. "AIMS AND METHODS" -> "Aims and
+ * methods", while preserving acronyms like "DNA ANALYSIS" -> "DNA analysis"). Mixed-case labels
+ * stay as they came; abstract text and quote offsets are never touched. */
+const formatSectionLabel = (label: string): string => {
+  const trimmed = label.trim();
+  if (!trimmed) return label;
+  if (/[A-Z]/.test(trimmed) && !/[a-z]/.test(trimmed)) {
+    let seenWord = false;
+    return trimmed.replace(/[A-Z]+/g, (word) => {
+      const lower = word.toLowerCase();
+      const isFirst = !seenWord;
+      seenWord = true;
+      if (!SECTION_WORDS.has(lower)) return word;
+      return isFirst ? lower[0]!.toUpperCase() + lower.slice(1) : lower;
+    });
+  }
+  return trimmed;
+};
+
 /** Structured-abstract sections in reading order for screening: methods first, funding last. */
 export const orderSections = (sections: ReadonlyArray<readonly [string, number, number]>) => {
   const rank = (label: string) => (METHODS.test(label) ? 0 : TRAILING.test(label) ? 2 : 1);
@@ -195,7 +295,7 @@ export const orderSections = (sections: ReadonlyArray<readonly [string, number, 
     .map((section, index) => ({ section, index }))
     .sort((a, b) => rank(a.section[0]) - rank(b.section[0]) || a.index - b.index)
     .map(({ section }) => ({
-      label: section[0],
+      label: formatSectionLabel(section[0]),
       start: section[1],
       end: section[2],
       trailing: rank(section[0]) === 2,

@@ -109,6 +109,23 @@ def flow_subtitle(review: Review, topic_id: str, scope_id: str) -> list[str]:
     return [label]
 
 
+_SLOT_EXCLUSION: dict[str, str] = {
+    "population": "Wrong population",
+    "intervention": "Wrong intervention",
+    "comparator": "Wrong comparator",
+    "outcome": "Wrong outcome",
+    "study_type": "Wrong study design",
+    "other": "Eligibility criterion not met",
+}
+
+
+def _decap(text: str) -> str:
+    """Lowercase the first letter unless the word starts with an acronym (e.g. 'RCT', 'NRT')."""
+    if len(text) >= 2 and text[0].isupper() and text[1].isupper():
+        return text
+    return text[0].lower() + text[1:] if text else text
+
+
 def criterion_short(criterion: Criterion) -> str:
     """A criterion's short name, as the workbench shows it: the protocol's short label, else its
     slot in words, marked when it is an exclusion criterion."""
@@ -118,17 +135,26 @@ def criterion_short(criterion: Criterion) -> str:
 
 
 def exclusion_reasons(review: Review, topic_id: str) -> dict[str, str]:
-    """Each criterion of a topic as a short exclusion reason in a figure: the protocol's own
-    exclusion reason ("Not a randomised controlled trial"), else by its permanent number
-    (its place in the topic, as every screen and export numbers it) and its short name, as the
-    workbench names it: "6 Randomised trial not met", or an exclusion criterion's own name. The
-    protocol holds the full wording under that number."""
+    """Each criterion of a topic as a paper-ready exclusion reason in a figure: the protocol's own
+    exclusion reason ("Not a randomised controlled trial"), else derived from its short label or
+    slot without internal criterion numbers."""
     named = {"unstated": "Reason not recorded"}
-    for n, c in enumerate(review.topic(topic_id).criteria, start=1):
-        # The protocol's own short exclusion reason, when it has one, as a paper words it.
+    for c in review.topic(topic_id).criteria:
         own = (c.exclusion_reason or "").strip()
-        short = criterion_short(c)
-        named[c.id] = own or (f"{n} {short} not met" if c.polarity == "include" else f"{n} {short}")
+        if own:
+            named[c.id] = own
+            continue
+        short = (c.short_label or "").strip()
+        if c.polarity == "exclude":
+            named[c.id] = short or (
+                "Other exclusion" if c.slot == "other" else f"Excluded {c.slot.replace('_', ' ')}"
+            )
+        else:
+            named[c.id] = (
+                f"Not {_decap(short)}"
+                if short
+                else _SLOT_EXCLUSION.get(c.slot, "Eligibility criterion not met")
+            )
     return named
 
 

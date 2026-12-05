@@ -119,6 +119,12 @@ export function pairSides(
 /** Fewer records than this, and kappa says nothing worth printing. */
 export const TOO_FEW = 10;
 
-/** Kappa below 0.4 is weak agreement; below 0 is worse than chance (as Progress flags it). */
-export const kappaFlag = (kappa: number | null) =>
-  kappa === null || kappa >= 0.4 ? null : kappa < 0 ? ("below" as const) : ("low" as const);
+/** Agreement band for every defined kappa / PABAK value so every value carries a label. */
+export const kappaFlag = (kappa: number | null) => {
+  if (kappa === null) return null;
+  if (kappa < 0) return "below" as const;
+  if (kappa < 0.4) return "low" as const;
+  if (kappa < 0.6) return "moderate" as const;
+  if (kappa < 0.8) return "substantial" as const;
+  return "high" as const;
+};

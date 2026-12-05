@@ -148,8 +148,17 @@ describe("the AI-use disclosure", () => {
     // Both readings' exclusion proposals in one table with people's exclusions, and the gap
     // between them stated once, in words, as something to look at.
     const stages = await textOf(page.getByTestId("disclosure-stages"));
-    for (const column of ["AI proposals to exclude", "Raw", "Quote-checked", "Extra screen"])
+    for (const column of [
+      "AI proposals to exclude",
+      "Raw",
+      "Quote-checked",
+      "Quote-checked co-exclusions",
+      "Extra screen",
+    ])
       expect(stages).toContain(column);
+    expect(await textOf(page.getByTestId("disclosure-group-definitions"))).toContain(
+      "AI proposals to exclude",
+    );
     expect(page.getByTestId("disclosure-involvement").all()).toHaveLength(0);
     expect(await textOf(page.getByTestId("quote-unverified"))).toContain(
       "Title and abstract: 5 of the AI’s 9 exclusion proposals had no quote Kittum could find; only 4 count as quote-checked.",
@@ -163,7 +172,8 @@ describe("the AI-use disclosure", () => {
     expect(await textOf(rows.nth(0))).toContain("14 of 19");
     expect(await textOf(rows.nth(0))).toContain("AI on screen for 12");
     expect(await textOf(rows.nth(0).getByTestId("kappa"))).toContain("0.49");
-    // Weak agreement is flagged as Progress flags it; one record is too little to read.
+    // Every defined kappa carries a consistent band label; one record is too little to read.
+    expect(await textOf(rows.nth(0))).toContain("Moderate");
     expect(await textOf(rows.nth(1))).toContain("Below chance");
     expect(await textOf(rows.nth(2).getByTestId("too-little-data"))).toBe(
       "Too little data (1 record)",

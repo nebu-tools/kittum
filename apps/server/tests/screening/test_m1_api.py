@@ -237,6 +237,8 @@ def test_m1_blinds_reviewers_reveals_disagreement_and_adjudicates(
         "screened": 0,
         "remaining": 10,
         "conflicts": None,
+        "resolved_conflicts": None,
+        "awaiting_pdf": None,
         "metrics": None,
     }
     # B cannot reach A's assignments.
@@ -366,6 +368,11 @@ def test_m1_blinds_reviewers_reveals_disagreement_and_adjudicates(
     assert resolved["ai"]["excludes"] is False
     pop = next(c for c in resolved["ai"]["criteria"] if c["criterion_id"] == "POP")
     assert (pop["status"], pop["downgraded_from"]) == ("unclear", "not_met")
+    adj_status = adjudicator.status()
+    assert adj_status["view"] == "adjudicator"
+    assert adj_status["conflicts"] == 0
+    assert adj_status["resolved_conflicts"] == 1
+    assert adj_status["metrics"] is None
 
     # The auditor's queue: the random audit sample, the sentinel, and GLPG2737's extra screen,
     # all alike. The auditor screens it like any record and excludes it, so it stays excluded.

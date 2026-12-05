@@ -136,11 +136,20 @@ export function ProgressScreen() {
   // A source's database name first ("MEDLINE"), as every other screen names it.
   const given = new Map<string, string>();
   for (const flow of flows ?? [])
-    for (const x of flow.identified_by_source) given.set(x.source, x.name);
+    for (const x of flow.identified_by_source) given.set(x.source.toLowerCase(), x.name);
   for (const topic of protocol?.protocol.topics ?? []) {
-    for (const x of topic.sources) if (!given.has(x.id)) given.set(x.id, x.name);
+    for (const x of topic.sources) {
+      const idKey = x.id.toLowerCase();
+      if (!given.has(idKey)) given.set(idKey, x.name);
+      // Resolve platform keys from corpus records to the protocol's database name (e.g.
+      // "pubmed" -> "MEDLINE") so Progress matches the PRISMA figure even when flow data fails.
+      if (idKey === "medline" && !given.has("pubmed")) given.set("pubmed", x.name);
+      if (idKey === "clinicaltrials_gov" && !given.has("ctgov")) given.set("ctgov", x.name);
+      if (idKey === "europe_pmc" && !given.has("europepmc")) given.set("europepmc", x.name);
+      if (idKey === "europepmc" && !given.has("europe_pmc")) given.set("europe_pmc", x.name);
+    }
   }
-  const sourceName = (id: string) => sourceLabel(id, given.get(id));
+  const sourceName = (id: string) => given.get(id.toLowerCase()) || sourceLabel(id);
   const multiScope = new Set(progress?.stages.map((s) => s.stage.scope_id) ?? []).size > 1;
   const links: Links = { projectId: project.id, audit: lead && workbench.live };
   const stageName = (s: StageProgressView) =>
@@ -502,7 +511,34 @@ function Flow({
   const rows: Row[] = [];
   if (id) {
     rows.push({ phase: "Identification", key: "phase-identification" });
-    const sources = Object.entries(id.records_identified_per_source);
+    // Use the PRISMA flow's canonical source names when available so Progress and the PRISMA
+    // figure always name each source the same way (e.g. "MEDLINE", not "PubMed").
+    const flowSources = (() => {
+      if (!flows?.length) return null;
+      const seen = new Set<string>();
+      const totals = new Map<string, { name: string; records: number }>();
+      for (const flow of flows) {
+        if (seen.has(flow.topic_id)) continue;
+        seen.add(flow.topic_id);
+        for (const s of flow.identified_by_source) {
+          const prev = totals.get(s.source);
+          totals.set(s.source, {
+            name: s.name || sourceName(s.source),
+            records: (prev?.records ?? 0) + s.records,
+          });
+        }
+      }
+      return totals.size > 0
+        ? [...totals.entries()].map(
+            ([source, { name, records }]) => [source, name, records] as const,
+          )
+        : null;
+    })();
+    const sources: ReadonlyArray<readonly [string, string, number]> =
+      flowSources ??
+      Object.entries(id.records_identified_per_source).map(
+        ([source, n]) => [source, sourceName(source), n] as const,
+      );
     rows.push({
       key: "identified",
       label: "Records identified",
@@ -511,10 +547,10 @@ function Flow({
       scope: only,
       detail: (
         <>
-          {sources.map(([source, n], i) => (
+          {sources.map(([source, name, n], i) => (
             <span key={source} title={`Source ID: ${source}`}>
               {i > 0 ? ", " : ""}
-              {sourceName(source)} {n}
+              {name} {n}
             </span>
           ))}
           {`${sources.length ? ", " : ""}from ${plural(progress.searches, "search", "searches")}`}

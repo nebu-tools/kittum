@@ -2575,11 +2575,21 @@ class Screening:
             and viewer_id not in row["screeners"]
             and viewer_id != row["auditor_id"]
         ):
-            # Their pending adjudications and the screening progress; nothing of the AI.
+            # Their pending adjudications, resolved count, personal outcome split, and screening
+            # progress; nothing of AI.
             protocol = self._protocol(tx, project_id, row["protocol_version_id"])
-            screened, remaining, _, _ = stage_metrics(
+            screened, remaining, _, metrics = stage_metrics(
                 tx, row, topic_for(protocol, scope_id, row["topic_id"])
             )
+            adj_rows = tx.execute(
+                "select j.outcome, count(*) as n"
+                " from screening_adjudication j"
+                " join screening_conflict c on c.id = j.conflict_id"
+                " where c.stage_id = %s and j.adjudicator_id = %s"
+                " group by j.outcome",
+                (row["id"], viewer_id),
+            ).fetchall()
+            own_outcomes = {r["outcome"]: r["n"] for r in adj_rows} or None
             return ScopeStatus(
                 scope_id=scope_id,
                 stage=stage,
@@ -2587,6 +2597,8 @@ class Screening:
                 screened=screened,
                 remaining=remaining,
                 conflicts=len(_adjudicable(tx, row, viewer_id)),
+                resolved_conflicts=metrics.conflicts_resolved,
+                own_outcomes=own_outcomes,
                 metrics=None,
             )
         if viewer_id in row["screeners"] or viewer_id == row["auditor_id"]:
@@ -2594,6 +2606,19 @@ class Screening:
                 "select * from screening_reviewer_progress(%s, %s)", (row["id"], viewer_id)
             ).fetchone()
             assert own is not None
+            own_outcomes: dict[str, int] | None = None
+            if own["decided"] > 0:
+                rows = tx.execute(
+                    "select f.outcome, count(*) as n"
+                    " from screening_assignment a"
+                    " join screening_item i on i.stage_id = a.stage_id and i.item_ref = a.item_ref"
+                    " join screening_decision f on f.id = a.final_decision_id"
+                    " where a.stage_id = %s and a.reviewer_id = %s and a.state = 'decided'"
+                    " and i.withdrawn_event_id is null"
+                    " group by f.outcome",
+                    (row["id"], viewer_id),
+                ).fetchall()
+                own_outcomes = {r["outcome"]: r["n"] for r in rows} or None
             return ScopeStatus(
                 scope_id=scope_id,
                 stage=stage,
@@ -2601,6 +2626,7 @@ class Screening:
                 screened=own["decided"],
                 remaining=own["assigned"] - own["decided"],
                 conflicts=None,
+                own_outcomes=own_outcomes,
                 metrics=None,
             )
         if not store.sees_lead_data(tx, project_id, viewer_id):
@@ -2615,6 +2641,7 @@ class Screening:
             screened=screened,
             remaining=remaining,
             conflicts=conflicts,
+            resolved_conflicts=metrics.conflicts_resolved,
             metrics=metrics,
         )
 

@@ -51,6 +51,16 @@ const GROUP = "border-l border-rule px-2 pb-0.5 text-center font-medium";
 /** The first column of a group, set off from the one before. */
 const START = "border-l border-rule pl-3";
 
+const GROUP_DEFINITIONS: ReadonlyArray<readonly [string, string]> = [
+  ["Records", "Every record in the stage and how many the AI judge read."],
+  [
+    "AI proposals to exclude",
+    "Records the model proposed to exclude, raw and after Kittum verified its quotes.",
+  ],
+  ["Excluded by people", "Human exclusions and how the AI was involved; these columns overlap."],
+  ["First decisions", "Screeners’ first decisions, made blind or with the AI’s reading on screen."],
+];
+
 /** The table's short column names: each defined on its header, and all of them in one place
  * that opens on request. */
 const DEFINITIONS = {
@@ -60,8 +70,8 @@ const DEFINITIONS = {
     "Of the raw exclusions, those whose quote Kittum found in the record. A quote that matches does not show the AI read it correctly.",
   ],
   alsoChecked: [
-    "AI agreed (checked)",
-    "People excluded the record, and the AI’s quote-checked reading excluded it too.",
+    "Quote-checked co-exclusions",
+    "People excluded the record, and the AI’s quote-checked reading also proposed excluding it.",
   ],
   seen: ["After seeing the AI", "People excluded the record after a person saw the AI’s reading."],
   extra: ["Extra screen", "The AI’s disagreement sent the record to a blind extra screen."],
@@ -130,7 +140,18 @@ export function DisclosureSection({
           {exposureHeadline(record.stages)}
         </p>
         <Unverified stages={record.stages} stageName={stageName} />
-        <details className="mt-3 text-sm text-ink-2" data-testid="disclosure-glossary">
+        <dl
+          className="mt-3 grid max-w-[110ch] grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-0.5 text-xs text-ink-2"
+          data-testid="disclosure-group-definitions"
+        >
+          {GROUP_DEFINITIONS.map(([group, meaning]) => (
+            <div key={group} className="contents">
+              <dt className="font-medium text-ink">{group}</dt>
+              <dd>{meaning}</dd>
+            </div>
+          ))}
+        </dl>
+        <details className="mt-2.5 text-sm text-ink-2" data-testid="disclosure-glossary">
           <summary className="cursor-pointer hover:text-ink">How to read these counts</summary>
           <dl className="mt-2 grid max-w-[120ch] grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5">
             {Object.values(DEFINITIONS).map(([term, meaning]) => (
@@ -378,24 +399,45 @@ function Unverified({
   );
 }
 
-/** Kappa's flag, worded and coloured as on Progress. */
+const KAPPA_BANDS = {
+  below: {
+    label: "Below chance",
+    style: "bg-exclude-wash text-exclude",
+    describe: (m: string) => `${m} below 0: the two agree less often than chance would make them.`,
+  },
+  low: {
+    label: "Low",
+    style: "bg-sheet-2 text-ink-2 shadow-[inset_0_0_0_1px_var(--rule-strong)]",
+    describe: (m: string) => `${m} from 0 to 0.39: weak agreement beyond chance.`,
+  },
+  moderate: {
+    label: "Moderate",
+    style: "bg-sheet-2 text-ink-2 shadow-[inset_0_0_0_1px_var(--rule-strong)]",
+    describe: (m: string) => `${m} from 0.40 to 0.59: moderate agreement beyond chance.`,
+  },
+  substantial: {
+    label: "Substantial",
+    style: "bg-include-wash text-include",
+    describe: (m: string) => `${m} from 0.60 to 0.79: substantial agreement beyond chance.`,
+  },
+  high: {
+    label: "High",
+    style: "bg-include-wash text-include",
+    describe: (m: string) => `${m} 0.80 or higher: strong agreement beyond chance.`,
+  },
+} as const;
+
+/** Label for every defined kappa / PABAK value so every value is labelled consistently. */
 function KappaFlag({ kappa, measure = "Kappa" }: { kappa: number | null; measure?: string }) {
   const flag = kappaFlag(kappa);
   if (!flag) return null;
+  const band = KAPPA_BANDS[flag];
   return (
     <span
-      className={`ml-1.5 rounded-full px-2 py-px text-xs font-medium ${
-        flag === "below"
-          ? "bg-exclude-wash text-exclude"
-          : "bg-sheet-2 text-ink-2 shadow-[inset_0_0_0_1px_var(--rule-strong)]"
-      }`}
-      title={
-        flag === "below"
-          ? `${measure} below 0: the two agree less often than chance would make them.`
-          : `${measure} below 0.4: weak agreement beyond chance.`
-      }
+      className={`ml-1.5 rounded-full px-2 py-px text-xs font-medium ${band.style}`}
+      title={band.describe(measure)}
     >
-      {flag === "below" ? "Below chance" : "Low"}
+      {band.label}
     </span>
   );
 }

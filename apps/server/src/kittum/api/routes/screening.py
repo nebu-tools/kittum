@@ -23,6 +23,7 @@ from kittum.app import (
     WrongDocument,
     ai_quote,
     ai_quotes,
+    awaiting_pdf,
     full_text,
     mark_wrong_document,
     mentions,
@@ -424,7 +425,18 @@ def status_route(
     """A screener's own counts, or the whole stage for anyone who does not screen it."""
     screening = _screening(ctx)
     with _errors(), ctx.db.transaction() as tx:
-        return screening.status(tx, project_id, reviewer, scope_id, stage, topic_id=topic_id)
+        result = screening.status(tx, project_id, reviewer, scope_id, stage, topic_id=topic_id)
+        if stage == "full_text":
+            waiting = awaiting_pdf(
+                tx,
+                project_id,
+                scope_id,
+                screening,
+                topic_id=topic_id,
+                viewer_id=reviewer if result.view == "reviewer" else None,
+            )
+            return result.model_copy(update={"awaiting_pdf": waiting})
+        return result
 
 
 @router.post("/stages/{stage_id}/rejudge", operation_id="rejudgeScreeningStage")

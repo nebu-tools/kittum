@@ -76,6 +76,8 @@ from kittum.report.model_calls import (
     read_request,
 )
 from kittum.report.prisma import (
+    REGISTRY_ID,
+    REGISTRY_JOURNAL,
     AiInvolvement,
     Check,
     PrismaFlow,
@@ -436,6 +438,8 @@ register_bundle_check(check_bundle)
 __all__ = [
     "CORE_TARGETS",
     "COVER_TEXT",
+    "REGISTRY_ID",
+    "REGISTRY_JOURNAL",
     "RENDERED_EVENT",
     "REPORTS_DIR",
     "WORKING_EXPORT",

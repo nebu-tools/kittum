@@ -113,6 +113,8 @@ def test_sentinels_and_audits_are_invisible_but_count_in_the_gauge(
             "screened": 0,
             "remaining": 41,
             "conflicts": None,
+            "resolved_conflicts": None,
+            "awaiting_pdf": None,
             "metrics": None,
         }
         # The auditor's queue: the four audit samples and the sentinel, nothing marked.
