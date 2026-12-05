@@ -260,12 +260,15 @@ def check_bundle(
     value's identity is rebuilt from its acceptance event's semantic key and the bundle's field,
     run, anchor, and acceptance rows, so a row cannot claim another study's or field's value.
     """
-    latest: dict[str, AuditEvent] = {}
+    active_by_field: dict[str, AuditEvent] = {}
     for e in events:
         if e.type == VALUE_ACCEPTED:
-            latest[str(e.payload.get("key_hash"))] = e
+            active_by_field[str(e.payload.get("field_id"))] = e
         elif e.type == VALUE_REOPENED:
-            latest.pop(str(e.payload.get("key_hash")), None)
+            active_by_field.pop(str(e.payload.get("field_id")), None)
+    latest: dict[str, AuditEvent] = {}
+    for e in sorted(active_by_field.values(), key=lambda ev: ev.seq):
+        latest[str(e.payload.get("key_hash"))] = e
     missing = [p for p in (VALUES_PATH, CSV_PATH) if p not in files]
     if missing:
         if latest:

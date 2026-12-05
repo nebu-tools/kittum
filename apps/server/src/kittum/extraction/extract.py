@@ -6,7 +6,13 @@ from typing import TYPE_CHECKING
 
 from kittum.core import SystemClock
 from kittum.extraction import janus_path, llm_path
-from kittum.extraction.model import Adjustment, Proposal, ProposalSet, ValueInterval
+from kittum.extraction.model import (
+    Adjustment,
+    IntervalKind,
+    Proposal,
+    ProposalSet,
+    ValueInterval,
+)
 from kittum.extraction.reconcile import reconcile_all
 from kittum.extraction.schema import QUANTITIES
 from kittum.extraction.validators import validate
@@ -78,10 +84,24 @@ _UNADJUSTED = re.compile(r"\b(unadjusted|crude)\b", re.IGNORECASE)
 _ADJUSTED_ABBR = re.compile(r"\b(AOR|aOR|AOdds|aHR|AHR|aRR|ARR)\b")
 _ADJUSTED = re.compile(r"\badjusted\b", re.IGNORECASE)
 _NUMBER = r"[-\u2212\u2013]?\d+(?:[.,\u00b7]\d+)?"
-_LEVEL = re.compile(r"(\d{2}(?:\.\d+)?)\s*%")
+_KIND_MAP: dict[str, IntervalKind] = {
+    "ci": "ci",
+    "confidence interval": "ci",
+    "cri": "cri",
+    "credible interval": "cri",
+    "pi": "pi",
+    "prediction interval": "pi",
+    "iqr": "iqr",
+    "interquartile range": "iqr",
+    "range": "range",
+}
+_KIND_PATTERN = (
+    r"confidence\s+interval|credible\s+interval|prediction\s+interval"
+    r"|interquartile\s+range|CrI|CI|PI|IQR|range"
+)
 
 
-def _infer_adjustment(text: str) -> Adjustment | None:
+def infer_adjustment(text: str) -> Adjustment | None:
     if _UNADJUSTED.search(text):
         return "unadjusted"
     if _ADJUSTED_ABBR.search(text) or _ADJUSTED.search(text):
@@ -89,26 +109,42 @@ def _infer_adjustment(text: str) -> Adjustment | None:
     return None
 
 
-def _infer_interval(
-    value: str, spans: list[str], default_level: str | None
-) -> ValueInterval | None:
+def infer_interval(value: str, spans: list[str], default_level: str | None) -> ValueInterval | None:
+    norm_value = value.replace("\u2212", "-")
     pattern = re.compile(
-        rf"(?<![\d.,\u00b7]){re.escape(value)}\s*[(\[]\s*(?:(?:\d{{2}}(?:\.\d+)?%\s*)?(?:CI|PI|IQR|range)?[:\s]*)?"
-        rf"({_NUMBER})\s*(?:[;,\u2013\u2014]|to|-)\s*({_NUMBER})\s*[)\]]",
+        rf"(?<![\d.,\u00b7]){re.escape(norm_value)}\s*[(\[]\s*"
+        rf"(?:(?P<level>\d{{2}}(?:\.\d+)?)\s*%\s*)?"
+        rf"(?:(?P<kind>{_KIND_PATTERN})\b[:\s]*)?"
+        rf"(?:(?P<level_after>\d{{2}}(?:\.\d+)?)\s*%\s*[:\s]*)?"
+        rf"(?P<lower>{_NUMBER})\s*(?:[;,\u2013\u2014]|\bto\b|-)\s*(?P<upper>{_NUMBER})\s*[)\]]",
         re.IGNORECASE,
     )
     for span in spans:
-        match = pattern.search(span)
+        norm_span = span.replace("\u2212", "-")
+        match = pattern.search(norm_span)
         if match:
-            level_match = _LEVEL.search(span)
-            level = f"{level_match.group(1)}%" if level_match else default_level
+            raw_kind = match.group("kind")
+            kind: IntervalKind = (
+                _KIND_MAP[" ".join(raw_kind.lower().split())] if raw_kind is not None else "ci"
+            )
+            raw_level = match.group("level") or match.group("level_after")
+            if raw_level is not None:
+                level: str | None = f"{raw_level}%"
+            elif kind in ("ci", "cri", "pi"):
+                level = default_level
+            else:
+                level = None
             return ValueInterval(
-                kind="ci",
+                kind=kind,
                 level=level,
-                lower=match.group(1).replace("\u2212", "-").replace("\u2013", "-"),
-                upper=match.group(2).replace("\u2212", "-").replace("\u2013", "-"),
+                lower=match.group("lower").replace("\u2212", "-").replace("\u2013", "-"),
+                upper=match.group("upper").replace("\u2212", "-").replace("\u2013", "-"),
             )
     return None
+
+
+_infer_adjustment = infer_adjustment
+_infer_interval = infer_interval
 
 
 def _cell_key(field: SchemaField) -> tuple[str, str, str, str, str, str]:

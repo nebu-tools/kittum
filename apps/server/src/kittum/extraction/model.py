@@ -14,7 +14,7 @@ type ProposalStatus = Literal["extracted", "missing", "ambiguous", "invalid", "e
 type Path = Literal["janus", "llm"]
 type Agreement = Literal["agree", "disagree", "janus_only", "llm_only", "neither"]
 type Adjustment = Literal["adjusted", "unadjusted"]
-type IntervalKind = Literal["ci", "pi", "iqr", "range"]
+type IntervalKind = Literal["ci", "cri", "pi", "iqr", "range"]
 type Gate = Literal["human_verify", "group_accept", "human_review"]
 """What a field needs before it is accepted (DESIGN.md, "Extraction"):
 

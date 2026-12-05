@@ -39,6 +39,7 @@ from kittum.documents import (
     make_anchor,
     save_anchor,
 )
+from kittum.extraction.extract import infer_adjustment, infer_interval
 from kittum.extraction.janus_path import JANUS_VERSION
 from kittum.extraction.llm_path import AgentConfig
 from kittum.extraction.model import (
@@ -63,7 +64,7 @@ if TYPE_CHECKING:
     from kittum.core import Clock
     from kittum.db import Tx
     from kittum.extraction.extract import Extraction
-    from kittum.ledger import AuditEvent
+    from kittum.ledger import AuditEvent, Ledger
     from kittum.runs import Commands
 
 RUN_REQUESTED = "extraction.run_requested"
@@ -947,7 +948,6 @@ def accept(
                 if problem is not None:
                     raise CommandRejected(problem)
                 value = printed
-            base_proposal = field.proposals.get(request.path)
             adj = (
                 request.edit.adjustment
                 if request.edit.adjustment is not None
@@ -955,8 +955,9 @@ def accept(
                     request.adjustment
                     if request.adjustment is not None
                     else (
-                        (base_proposal.adjustment if base_proposal else None)
+                        infer_adjustment(anchor.quote.exact)
                         or field.spec.adjustment
+                        or infer_adjustment(field.spec.description)
                     )
                 )
             )
@@ -966,7 +967,11 @@ def accept(
                 else (
                     request.interval
                     if request.interval is not None
-                    else (base_proposal.interval if base_proposal else None)
+                    else (
+                        infer_interval(value, [anchor.quote.exact], field.spec.interval_level)
+                        if value is not None
+                        else None
+                    )
                 )
             )
             accepted = _Accepted(
@@ -993,8 +998,8 @@ def accept(
             tx, decision.changes, events, request.reviewer_id, request.source_viewed_ms, clock
         )
 
-    commands.execute(tx, command, decide, load=load, apply=apply)
-    return _acceptance_of(tx, request.field_id)
+    receipt = commands.execute(tx, command, decide, load=load, apply=apply)
+    return _acceptance_by_event_seq(tx, request.project_id, request.field_id, receipt.event_seqs[0])
 
 
 def reopen(tx: Tx, commands: Commands, request: ReopenRequest, *, clock: Clock) -> Acceptance:
@@ -1050,16 +1055,10 @@ def reopen(tx: Tx, commands: Commands, request: ReopenRequest, *, clock: Clock) 
             (clock.now(), request.reviewer_id, events[0].seq, clean_reason, decision.changes),
         )
 
-    commands.execute(tx, command, decide, load=load, apply=apply)
-    row = tx.execute(
-        "select a.*, f.key from extraction_acceptance a join extraction_field f on f.id = a.field_id"
-        " where a.field_id = %s and a.reopened_seq is not null"
-        " order by a.reopened_seq desc, a.event_seq desc limit 1",
-        (request.field_id,),
-    ).fetchone()
-    if row is None:
-        raise NotFoundError(f"reopened acceptance of field {request.field_id}")
-    return _acceptance(row, SemanticKey.model_validate(row["key"]))
+    receipt = commands.execute(tx, command, decide, load=load, apply=apply)
+    return _acceptance_by_reopened_seq(
+        tx, request.project_id, request.field_id, receipt.event_seqs[0]
+    )
 
 
 def group_accept(
@@ -1116,18 +1115,34 @@ def group_accept(
             tx, decision.changes, events, request.reviewer_id, request.list_viewed_ms, clock
         )
 
-    commands.execute(tx, command, decide, load=load, apply=apply)
-    return [_acceptance_of(tx, f) for f in request.field_ids]
+    receipt = commands.execute(tx, command, decide, load=load, apply=apply)
+    return [
+        _acceptance_by_event_seq(tx, request.project_id, f, seq)
+        for f, seq in zip(request.field_ids, receipt.event_seqs, strict=True)
+    ]
 
 
-def _acceptance_of(tx: Tx, field_id: Id) -> Acceptance:
+def _acceptance_by_event_seq(tx: Tx, project_id: Id, field_id: Id, event_seq: int) -> Acceptance:
     row = tx.execute(
         "select a.*, f.key from extraction_acceptance a join extraction_field f on f.id = a.field_id"
-        " where a.field_id = %s and a.active",
-        (field_id,),
+        " where a.project_id = %s and a.field_id = %s and a.event_seq = %s",
+        (project_id, field_id, event_seq),
     ).fetchone()
     if row is None:
-        raise NotFoundError(f"acceptance of field {field_id}")
+        raise NotFoundError(f"acceptance of field {field_id} at seq {event_seq}")
+    return _acceptance(row, SemanticKey.model_validate(row["key"]))
+
+
+def _acceptance_by_reopened_seq(
+    tx: Tx, project_id: Id, field_id: Id, reopened_seq: int
+) -> Acceptance:
+    row = tx.execute(
+        "select a.*, f.key from extraction_acceptance a join extraction_field f on f.id = a.field_id"
+        " where a.project_id = %s and a.field_id = %s and a.reopened_seq = %s",
+        (project_id, field_id, reopened_seq),
+    ).fetchone()
+    if row is None:
+        raise NotFoundError(f"reopened acceptance of field {field_id} at seq {reopened_seq}")
     return _acceptance(row, SemanticKey.model_validate(row["key"]))
 
 
@@ -1160,3 +1175,57 @@ def assertions(tx: Tx, project_id: Id) -> list[Assertion]:
         for r in rows
     ]
     return sorted(out, key=lambda a: canonical_json(a.key))
+
+
+def invalidate_document_acceptances(
+    tx: Tx,
+    ledger: Ledger,
+    *,
+    project_id: Id,
+    report_id_ref: str,
+    document_id: Id,
+    actor_id: Id,
+    reason: str,
+    clock: Clock,
+) -> int:
+    """Invalidate active acceptances belonging to extraction runs on a replaced document of a
+    report, recording `extraction.value_reopened` events and preserving full acceptance history."""
+    clean_reason = reason.strip()
+    reopen_reason = f"PDF replaced: {clean_reason}" if clean_reason else "PDF replaced"
+    rows = tx.execute(
+        "select a.id, a.field_id, a.run_id, a.key_hash, f.key"
+        " from extraction_acceptance a"
+        " join extraction_field f on f.id = a.field_id"
+        " join extraction_run r on r.id = a.run_id"
+        " where a.project_id = %s and a.active"
+        " and r.document_id = %s and r.report_id::text = %s"
+        " order by a.event_seq, a.id for update of a",
+        (project_id, document_id, report_id_ref),
+    ).fetchall()
+    now = clock.now()
+    for row in rows:
+        event = ledger.append(
+            tx,
+            EventDraft(
+                project_id=project_id,
+                type=VALUE_REOPENED,
+                schema_version=1,
+                actor_id=actor_id,
+                payload={
+                    "run_id": str(row["run_id"]),
+                    "field_id": str(row["field_id"]),
+                    "acceptance_id": str(row["id"]),
+                    "key": row["key"],
+                    "key_hash": row["key_hash"],
+                    "reason": reopen_reason,
+                    "cause": "full_text_replaced",
+                    "document_id": str(document_id),
+                },
+            ),
+        )
+        tx.execute(
+            "update extraction_acceptance set active = false, reopened_at = %s,"
+            " reopened_by = %s, reopened_seq = %s, reopen_reason = %s where id = %s",
+            (now, actor_id, event.seq, reopen_reason, row["id"]),
+        )
+    return len(rows)

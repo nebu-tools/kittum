@@ -5299,6 +5299,7 @@
       "IntervalKind": {
         "enum": [
           "ci",
+          "cri",
           "pi",
           "iqr",
           "range"

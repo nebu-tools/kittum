@@ -13,13 +13,17 @@ the record has no full text again. That is not an exclusion.
 """
 
 import re
+import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
 from kittum.app.lifecycle import FullText, LifecycleError, full_text
-from kittum.core import Id, Record, Span, new_id
+from kittum.appraisal import void_for_document as void_appraisals_for_document
+from kittum.core import Id, Record, Span, new_id, sha256_hex
 from kittum.documents import Anchor, PyMuPDFParser, derive, ingest, make_anchor
+from kittum.extraction import invalidate_document_acceptances
 from kittum.ledger import EventDraft
+from kittum.runs import CommandIdReused, PostgresReceipts, Receipt
 
 if TYPE_CHECKING:
     from kittum.app.context import AppContext
@@ -299,9 +303,49 @@ def replace_full_text(
     clean_reason = reason.strip()
     if not clean_reason:
         raise LifecycleError("Replacing a PDF requires a reason.")
+    pdf_hash = sha256_hex(pdf)
     screening = ctx.screening()
     ledger = ctx.require_ledger()
+    receipts = ctx.receipts or PostgresReceipts()
     screening.lock_project(tx, project_id)
+    stored = receipts.find(tx, command_id)
+    done = tx.execute(
+        "select * from full_text_replacement where command_id = %s",
+        (command_id,),
+    ).fetchone()
+    if stored is not None or done is not None:
+        if (
+            stored is None
+            or done is None
+            or stored.project_id != project_id
+            or stored.type != FULL_TEXT_REPLACED
+        ):
+            used_for = stored.type if stored is not None else FULL_TEXT_REPLACED
+            raise CommandIdReused(f"command {command_id} was already used for {used_for}")
+        if (
+            done["project_id"] != project_id
+            or done["item_ref"] != item_ref
+            or done["artifact_hash"].strip() != pdf_hash
+            or done["reason"] != clean_reason
+            or done["requested_licence"] != licence
+        ):
+            raise CommandIdReused(
+                f"command {command_id} was already used with a different replacement payload"
+            )
+        return ReplacedFullText(
+            full_text=FullText(
+                item_ref=done["item_ref"],
+                document_id=done["document_id"],
+                layer_id=done["layer_id"],
+                page_count=done["page_count"],
+                licence=done["licence"],
+            ),
+            previous_document_id=done["previous_document_id"],
+            stages_affected=done["stages_affected"],
+            decisions_voided=done["decisions_voided"],
+            conflicts_withdrawn=done["conflicts_withdrawn"],
+            recorded_at=done["recorded_at"],
+        )
     old = full_text(tx, project_id, item_ref)
     if old is None:
         raise LifecycleError(f"record {item_ref} has no full text to replace")
@@ -332,14 +376,75 @@ def replace_full_text(
         " where project_id = %s and item_ref = %s",
         (document.id, layer.id, effective_licence, event.event_id, project_id, item_ref),
     )
+    invalidate_document_acceptances(
+        tx,
+        ledger,
+        project_id=project_id,
+        report_id_ref=item_ref,
+        document_id=old.document_id,
+        actor_id=actor_id,
+        reason=clean_reason,
+        clock=ctx.clock,
+    )
+    void_appraisals_for_document(
+        tx,
+        ledger,
+        project_id=project_id,
+        report_id_ref=item_ref,
+        document_id=old.document_id,
+        actor_id=actor_id,
+        reason=clean_reason,
+    )
     reset = screening.reset_full_text_item(
         tx,
-        command_id=command_id,
+        command_id=uuid.uuid5(command_id, "screening.reset_full_text_item"),
         project_id=project_id,
         actor_id=actor_id,
         item_ref=item_ref,
         text=layer.text,
         reason=clean_reason,
+    )
+    last_row = tx.execute(
+        "select max(seq) as seq from audit_event where project_id = %s",
+        (project_id,),
+    ).fetchone()
+    last_seq = int(last_row["seq"]) if last_row and last_row["seq"] is not None else event.seq
+    receipts.save(
+        tx,
+        Receipt(
+            command_id=command_id,
+            project_id=project_id,
+            type=FULL_TEXT_REPLACED,
+            accepted_at=event.recorded_at,
+            event_seqs=tuple(range(event.seq, last_seq + 1)),
+        ),
+    )
+    tx.execute(
+        "insert into full_text_replacement (id, project_id, item_ref, previous_document_id,"
+        " document_id, layer_id, page_count, artifact_hash, licence, requested_licence, reason,"
+        " stages_affected, decisions_voided, conflicts_withdrawn, actor_id, command_id, event_id,"
+        " recorded_at) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
+        " %s, %s)",
+        (
+            new_id(),
+            project_id,
+            item_ref,
+            old.document_id,
+            document.id,
+            layer.id,
+            document.page_count,
+            document.artifact_hash,
+            effective_licence,
+            licence,
+            clean_reason,
+            reset.stages_affected,
+            reset.decisions_voided,
+            reset.conflicts_withdrawn,
+            actor_id,
+            command_id,
+            event.event_id,
+            event.recorded_at,
+        ),
     )
     updated = FullText(
         item_ref=item_ref,

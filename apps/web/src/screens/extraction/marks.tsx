@@ -340,13 +340,15 @@ export const estimateFacts = ({
     null;
   if (structuredInterval && (structuredInterval.lower || structuredInterval.upper)) {
     const kindLabel =
-      structuredInterval.kind === "pi"
-        ? "PI"
-        : structuredInterval.kind === "iqr"
-          ? "IQR"
-          : structuredInterval.kind === "range"
-            ? "range"
-            : "CI";
+      structuredInterval.kind === "cri"
+        ? "CrI"
+        : structuredInterval.kind === "pi"
+          ? "PI"
+          : structuredInterval.kind === "iqr"
+            ? "IQR"
+            : structuredInterval.kind === "range"
+              ? "range"
+              : "CI";
     const prefix = structuredInterval.level
       ? `${structuredInterval.level} ${kindLabel}`
       : kindLabel;

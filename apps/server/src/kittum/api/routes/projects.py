@@ -36,6 +36,7 @@ from kittum.app import (
 )
 from kittum.core import Id, NotFoundError, Record
 from kittum.documents import NotAPdf
+from kittum.runs import CommandIdReused
 from kittum.screening import NotAssigned
 
 if TYPE_CHECKING:
@@ -78,7 +79,7 @@ def _errors() -> Generator[None]:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(e)) from e
     except NotLead as e:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(e)) from e
-    except LifecycleError as e:
+    except (LifecycleError, CommandIdReused) as e:
         raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from e
 
 
