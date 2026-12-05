@@ -234,7 +234,12 @@ def parse_nbib(text: str, raw_hash: str, source: str) -> list[SourceRecord]:
     if not text.strip():
         return []
     result = pinakes.read(text, "medline")
-    refs = _check_pinakes_errors(result, format_label="NBIB", text=text)
+    refs = _check_pinakes_errors(
+        result,
+        format_label="NBIB",
+        text=text,
+        reject_codes=frozenset({"medline.bad-line", "medline.no-pmid"}),
+    )
     records: list[SourceRecord] = []
     for ordinal, item in enumerate(refs):
         pmid = str(item.get("PMID") or item.get("id") or "").strip()
@@ -264,10 +269,10 @@ def parse_wos(text: str, raw_hash: str, source: str) -> list[SourceRecord]:
     first = text.lstrip().split("\n", 1)[0]
     if first.startswith("FN "):
         fmt = "wos"
-        reject_codes = frozenset({"wos.missing-ef", "wos.missing-er"})
+        reject_codes = frozenset({"wos.missing-ef", "wos.missing-er", "wos.bad-line", "wos.no-ut"})
     elif "\t" in first and {"UT", "TI"} <= {c.strip() for c in first.split("\t")}:
         fmt = "wos-tab"
-        reject_codes = frozenset()
+        reject_codes = frozenset({"wos.bad-line", "wos.no-ut"})
     else:
         raise ValueError(
             "not a Web of Science export: a plain-text file starts with FN, and a tab-delimited "
@@ -279,11 +284,9 @@ def parse_wos(text: str, raw_hash: str, source: str) -> list[SourceRecord]:
     )
     records: list[SourceRecord] = []
     for ordinal, item in enumerate(refs):
-        custom = item.get("custom") if isinstance(item.get("custom"), Mapping) else {}
+        custom = item.get("custom")
         accession = (
-            str(custom.get("accession-number") or item.get("id") or "").strip()
-            if isinstance(custom, Mapping)
-            else str(item.get("id") or "").strip()
+            str(custom.get("accession-number") or "").strip() if isinstance(custom, Mapping) else ""
         )
         title = str(item.get("title") or "").strip()
         if not accession:

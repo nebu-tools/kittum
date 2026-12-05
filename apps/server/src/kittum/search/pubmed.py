@@ -71,8 +71,9 @@ def parse_pubmed_xml(
     records: list[SourceRecord] = []
     ordinal = start_ordinal
     for item in result.get("references") or ():
-        # Book records (PubmedBookArticle) are tracked separately in `skipped_record_ids`.
-        if item.get("type") == "book":
+        # Book records (PubmedBookArticle — both whole books and chapters with ArticleTitle)
+        # are tracked separately in `skipped_record_ids`.
+        if item.get("type") in {"book", "chapter"}:
             continue
         pmid = str(item.get("PMID") or item.get("id") or "").strip()
         bank_accessions = [

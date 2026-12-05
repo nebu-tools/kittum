@@ -280,3 +280,44 @@ def test_bibtex_and_csl_json_imports(pg: Tx, project_id: uuid.UUID, actor_id: uu
     assert csl_rec.pmid == "25981758"
     assert csl_rec.year == 2015
     assert csl_rec.authors == ("Wainwright, Claire E",)
+
+
+def test_pubmed_xml_skips_book_chapters() -> None:
+    from kittum.search.pubmed import parse_pubmed_xml
+
+    xml = (
+        b"<PubmedArticleSet>"
+        b"<PubmedBookArticle><BookDocument>"
+        b"<PMID>99001</PMID>"
+        b"<Book><BookTitle>Handbook of Trials</BookTitle></Book>"
+        b"<ArticleTitle>Chapter 1: Design</ArticleTitle>"
+        b"</BookDocument></PubmedBookArticle>"
+        b"<PubmedArticle><MedlineCitation><PMID>12345</PMID>"
+        b"<Article><ArticleTitle>Included Article</ArticleTitle></Article>"
+        b"</MedlineCitation></PubmedArticle>"
+        b"</PubmedArticleSet>"
+    )
+    records = parse_pubmed_xml(xml, sha256_hex(xml))
+    assert [r.pmid for r in records] == ["12345"]
+
+
+def test_nbib_and_wos_reject_malformed_lines_and_missing_ut() -> None:
+    from kittum.search.bibliographic import parse_nbib, parse_wos
+
+    bad_nbib = "PMID- 123\nTI  - Test\nthis is junk\n"
+    with pytest.raises(ValueError, match="NBIB:"):
+        parse_nbib(bad_nbib, sha256_hex(bad_nbib.encode()), "pubmed")
+
+    wos_no_ut = "FN Clarivate Analytics Web of Science\nVR 1.0\nPT J\nTI Missing UT\nER\nEF\n"
+    with pytest.raises(ValueError, match="Web of Science:"):
+        parse_wos(wos_no_ut, sha256_hex(wos_no_ut.encode()), "wos")
+
+    wos_tab_no_ut = "PT\tTI\tUT\nJ\tMissing UT\t\n"
+    with pytest.raises(ValueError, match="UT"):
+        parse_wos(wos_tab_no_ut, sha256_hex(wos_tab_no_ut.encode()), "wos")
+
+    wos_bad_line = (
+        "FN Clarivate Analytics Web of Science\nVR 1.0\nPT J\nTI Test\nBADLINE\nUT WOS:1\nER\nEF\n"
+    )
+    with pytest.raises(ValueError, match="Web of Science:"):
+        parse_wos(wos_bad_line, sha256_hex(wos_bad_line.encode()), "wos")
