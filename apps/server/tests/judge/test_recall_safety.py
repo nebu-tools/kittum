@@ -968,3 +968,236 @@ def test_evidence_that_does_not_contradict_the_criterions_requirement_is_unclear
         check,
     )
     assert not verdict.excludes
+
+
+# Round 6: criterion-aware off-criterion check (study-type built-in designs, direct design
+# negations, inflections, and UK/US spelling equivalents) with conservative recall-safety guards.
+
+RCT_NO_KEYWORDS = Criterion(
+    id="C_CHEMO",
+    slot="study_type",
+    text={
+        "en": "Randomised controlled trial",
+        "de": "Randomisierte kontrollierte Studie",
+    },
+    decidable_at=("title_abstract",),
+    applies_to=(SCOPE,),
+)
+COHORT_CRITERION = Criterion(
+    id="C_CHEMO",
+    slot="study_type",
+    text={"en": "Prospective cohort study"},
+    decidable_at=("title_abstract",),
+    applies_to=(SCOPE,),
+)
+HAEMORRHAGE = Criterion(
+    id="C_CHEMO",
+    slot="population",
+    text={"en": "Women with postpartum haemorrhage after caesarean birth."},
+    decidable_at=("title_abstract",),
+    applies_to=(SCOPE,),
+)
+THERAPY_NO_KEYWORDS = Criterion(
+    id="C_CHEMO",
+    slot="intervention",
+    text={"en": "One arm receives nicotine replacement therapy."},
+    decidable_at=("title_abstract",),
+    applies_to=(SCOPE,),
+)
+OUTCOME_REPORTED = Criterion(
+    id="C_CHEMO",
+    slot="outcome",
+    text={"en": "Reports overall survival."},
+    decidable_at=("title_abstract",),
+    applies_to=(SCOPE,),
+)
+
+
+@pytest.mark.parametrize(
+    ("criterion", "sentence", "quote"),
+    [
+        # Study-type criterion with no protocol keywords still recognizes unambiguous non-RCT
+        # designs in English and German.
+        (
+            RCT_NO_KEYWORDS,
+            "This was a prospective cohort study of 3,214 adult smokers.",
+            "a prospective cohort study",
+        ),
+        (
+            RCT_NO_KEYWORDS,
+            "We conducted a retrospective study in 12 hospitals.",
+            "a retrospective study",
+        ),
+        (
+            RCT_NO_KEYWORDS,
+            "In this case-control study, we examined 400 adults.",
+            "In this case-control study",
+        ),
+        (
+            RCT_NO_KEYWORDS,
+            "Dies war eine retrospektive Kohortenstudie.",
+            "eine retrospektive Kohortenstudie",
+        ),
+        (
+            RCT_NO_KEYWORDS,
+            "Dies war eine Beobachtungsstudie.",
+            "eine Beobachtungsstudie",
+        ),
+        # Direct negation of the required design verifies even when keywords list other designs.
+        (
+            RANDOMIZED,
+            "This study was not a randomized controlled trial.",
+            "not a randomized controlled trial",
+        ),
+        (
+            RANDOMIZED,
+            "Participants were not randomised.",
+            "Participants were not randomised",
+        ),
+        (
+            RCT_NO_KEYWORDS,
+            "This study was not a randomized controlled trial.",
+            "not a randomized controlled trial",
+        ),
+        # UK/US spelling equivalents and English verb/plural inflections.
+        (
+            HAEMORRHAGE,
+            "We enrolled women without hemorrhage.",
+            "women without hemorrhage",
+        ),
+        (
+            THERAPY_NO_KEYWORDS,
+            "Participants received no nicotine replacement therapies.",
+            "received no nicotine replacement therapies",
+        ),
+        (
+            OUTCOME_REPORTED,
+            "Overall survival was not reported.",
+            "Overall survival was not reported",
+        ),
+    ],
+    ids=[
+        "rct-no-keywords-cohort",
+        "rct-no-keywords-retrospective",
+        "rct-no-keywords-in-this-case-control",
+        "rct-no-keywords-german-cohort",
+        "rct-no-keywords-german-observational",
+        "randomized-direct-negation-full-phrase",
+        "randomized-direct-negation-uk-spelling",
+        "rct-no-keywords-direct-negation-us-spelling",
+        "uk-us-haemorrhage-hemorrhage",
+        "inflected-received-and-therapies",
+        "inflected-reported-outcome",
+    ],
+)
+def test_criterion_aware_off_criterion_verifies_supported_exclusions(
+    criterion: Criterion, sentence: str, quote: str
+) -> None:
+    verdict = _judge_chemo(_plain(sentence), criterion, quote)
+    (result,) = verdict.criteria
+    assert (result.status, result.failed_check, result.quote_verified) == ("not_met", None, True)
+    assert verdict.excludes
+
+
+@pytest.mark.parametrize(
+    ("criterion", "sentence", "quote", "check"),
+    [
+        # Generic modifier negation ("not controlled", "not blinded") must not anchor DESIGN.
+        (
+            RCT_NO_KEYWORDS,
+            "We enrolled patients whose diabetes was not controlled.",
+            "was not controlled",
+            "off_criterion",
+        ),
+        (
+            RANDOMIZED,
+            "We enrolled patients whose diabetes was not controlled.",
+            "was not controlled",
+            "off_criterion",
+        ),
+        # Non-trial study_type criterion must not treat superclass designs as contradictions.
+        (
+            COHORT_CRITERION,
+            "This was a non-randomized observational study of 300 smokers.",
+            "a non-randomized observational study",
+            "polarity",
+        ),
+        (
+            COHORT_CRITERION,
+            "This was a prospective cohort study of 300 smokers.",
+            "a prospective cohort study",
+            "polarity",
+        ),
+        # "In this ..." framing keeps all measurement, placement, and random-allocation guards.
+        (
+            RANDOMIZED,
+            "In this cross-sectional survey of 300 smokers, we measured quit rates.",
+            "In this cross-sectional survey",
+            "polarity",
+        ),
+        (
+            RANDOMIZED,
+            "In this cohort study at baseline, we measured quit rates.",
+            "In this cohort study",
+            "polarity",
+        ),
+        (
+            RANDOMIZED,
+            "In this cohort study, participants were randomly assigned to two groups.",
+            "In this cohort study",
+            "polarity",
+        ),
+        (
+            RANDOMIZED,
+            "In this paper, we review an earlier cohort study.",
+            "an earlier cohort study",
+            "polarity",
+        ),
+        # Negated non-randomized design says nothing.
+        (
+            RANDOMIZED,
+            "This was not a non-randomized study.",
+            "not a non-randomized study",
+            "polarity",
+        ),
+        # German random-allocation guard still blocks German other-design exclusions.
+        (
+            RCT_NO_KEYWORDS,
+            "Dies war eine Beobachtungsstudie. Die Zuteilung erfolgte nach dem Zufallsprinzip.",
+            "eine Beobachtungsstudie",
+            "polarity",
+        ),
+        # Direct design negation with trailing qualification stays unclear via _reads_whole.
+        (
+            RANDOMIZED,
+            "This study was not a randomized trial in the first phase.",
+            "not a randomized trial",
+            "negation",
+        ),
+    ],
+    ids=[
+        "rct-no-keywords-not-controlled",
+        "randomized-not-controlled",
+        "cohort-criterion-superclass-observational",
+        "cohort-criterion-matches-own-design",
+        "in-this-survey-of-people",
+        "in-this-cohort-at-baseline",
+        "in-this-cohort-randomly-assigned",
+        "in-this-paper-earlier-cohort",
+        "negated-non-randomized",
+        "german-beobachtungsstudie-with-zufallsprinzip",
+        "direct-design-negation-with-trailing-clause",
+    ],
+)
+def test_criterion_aware_off_criterion_keeps_unsupported_exclusions_unclear(
+    criterion: Criterion, sentence: str, quote: str, check: str
+) -> None:
+    verdict = _judge_chemo(_plain(sentence), criterion, quote)
+    (result,) = verdict.criteria
+    assert result.quote_verified
+    assert (result.status, result.downgraded_from, result.failed_check) == (
+        "unclear",
+        "not_met",
+        check,
+    )
+    assert not verdict.excludes

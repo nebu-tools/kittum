@@ -40,6 +40,12 @@ class Language:
     """Abstract section labels, before a colon."""
     equivalents: dict[str, str] = field(default_factory=dict)
     """Spellings that mean the same term, beyond one inflection, mapped to the English one."""
+    other_designs: tuple[str, ...] = ()
+    """Unambiguous non-trial study designs, for study-type inclusion criteria."""
+    design_nouns: str = ""
+    """Nouns that can end a self-describing design phrase ("study", "Studie")."""
+    self_descriptions: tuple[str, ...] = ()
+    """Sentence openings that introduce the record's own study design."""
 
 
 ENGLISH = Language(
@@ -171,7 +177,80 @@ ENGLISH = Language(
         "discussion",
         "interpretation",
     ),
-    equivalents={"chemotherapies": "chemotherapy"},
+    equivalents={
+        "chemotherapies": "chemotherapy",
+        "smoker": "smoke",
+        "smokers": "smoke",
+        "haemorrhage": "hemorrhage",
+        "haemorrhages": "hemorrhage",
+        "haemorrhagic": "hemorrhagic",
+        "caesarean": "cesarean",
+        "caesareans": "cesarean",
+        "paediatric": "pediatric",
+        "paediatrics": "pediatric",
+        "anaemia": "anemia",
+        "anaemic": "anemic",
+        "oedema": "edema",
+        "foetal": "fetal",
+        "foetus": "fetus",
+        "gynaecology": "gynecology",
+        "gynaecological": "gynecological",
+        "leukaemia": "leukemia",
+        "diarrhoea": "diarrhea",
+        "oesophageal": "esophageal",
+        "oesophagus": "esophagus",
+        "tumour": "tumor",
+        "tumours": "tumor",
+        "behaviour": "behavior",
+        "behavioural": "behavioral",
+        "counselling": "counseling",
+        "counselled": "counseled",
+        "centre": "center",
+        "centres": "center",
+        "multicentre": "multicenter",
+        "programme": "program",
+        "programmes": "program",
+        "haemoglobin": "hemoglobin",
+        "orthopaedic": "orthopedic",
+    },
+    other_designs=(
+        "cohort",
+        "cross-sectional",
+        "case-control",
+        "case report",
+        "case series",
+        "observational",
+        "retrospective",
+        "longitudinal",
+        "qualitative",
+        "descriptive",
+        "ecological",
+        "meta-analysis",
+        "metaanalysis",
+        "systematic review",
+        "scoping review",
+        "narrative review",
+        "literature review",
+        "economic evaluation",
+        "single-arm",
+        "before-and-after",
+        "non-interventional",
+        "non-experimental",
+        "non-randomized",
+        "non-randomised",
+    ),
+    design_nouns=(
+        "study studies design analysis analyses review reviews series report reports "
+        "evaluation evaluations"
+    ),
+    self_descriptions=(
+        r"(?:(?:methods?|design|study\s+design)\s*:\s*)?"
+        r"(?:(?:this|our|the(?:\s+present|\s+current)?)\s+(?:study|trial|analysis|work|paper|report)"
+        r"\s+(?:is|was)|this\s+(?:is|was)|we\s+(?:conducted|performed|carried\s+out|undertook|report"
+        r"|present|designed))\s+an?\s+",
+        r"(?:(?:methods?|design|study\s+design)\s*:\s*)?in\s+this\s+",
+        r"(?:design|study\s+design|study\s+type)\s*:\s*(?:an?\s+)?",
+    ),
 )
 
 GERMAN = Language(
@@ -180,7 +259,7 @@ GERMAN = Language(
     negation="""kein keine keiner keinen keinem keines nicht ohne nie niemals weder
     ausgenommen""",
     function_words="""wurden wurde werden worden waren war hatten hatte haben hat vor über unter
-    durch gegen bis seit sowie aber zur zum vom beim am""",
+    durch gegen bis seit sowie aber zur zum vom beim am dies wir sich auch noch nur""",
     short_words="jahr tag tage",
     clause_breaks="und oder aber sowie während",
     scope_cues=("ausgeschlossen", "ausschluss", "mit oder ohne", "unabhängig von", "nicht nur"),
@@ -232,7 +311,54 @@ GERMAN = Language(
         r"wir\s+schlossen",
     ),
     sections=("hintergrund", "methoden", "ergebnisse", "schlussfolgerungen?"),
-    equivalents={"chemotherapie": "chemotherapy"},
+    equivalents={
+        "chemotherapie": "chemotherapy",
+        "raucher": "rauchen",
+        "raucherin": "rauchen",
+        "raucherinnen": "rauchen",
+        "raucht": "rauchen",
+        "rauchte": "rauchen",
+        "rauchten": "rauchen",
+        "geraucht": "rauchen",
+    },
+    other_designs=(
+        "kohortenstudie",
+        "kohorte",
+        "querschnittsstudie",
+        "querschnitt",
+        "fall-kontroll-studie",
+        "fallbericht",
+        "fallserie",
+        "beobachtungsstudie",
+        "retrospektive",
+        "retrospektiv",
+        "qualitative",
+        "qualitativ",
+        "deskriptive",
+        "deskriptiv",
+        "metaanalyse",
+        "meta-analyse",
+        "übersichtsarbeit",
+        "nicht-interventionelle",
+        "nicht-interventionell",
+        "nicht-randomisierte",
+        "nicht-randomisiert",
+        "einarmige",
+        "einarmig",
+    ),
+    design_nouns=(
+        "studie studien analyse analysen arbeit arbeiten bericht berichte serie serien "
+        "übersichtsarbeit übersichtsarbeiten kohortenstudie kohortenstudien querschnittsstudie "
+        "querschnittsstudien beobachtungsstudie beobachtungsstudien fallbericht fallberichte "
+        "fallserie fallserien metaanalyse metaanalysen"
+    ),
+    self_descriptions=(
+        r"(?:(?:methoden?|design|studiendesign)\s*:\s*)?"
+        r"(?:(?:diese|unsere)\s+(?:studie|arbeit|analyse)\s+(?:ist|war)"
+        r"|dies\s+(?:ist|war)|wir\s+(?:führten|fuehrten|berichten))\s+eine?[mnrs]?\s+",
+        r"(?:(?:methoden?|design|studiendesign)\s*:\s*)?in\s+dieser\s+",
+        r"(?:studiendesign|studientyp)\s*:\s*(?:eine?[mnrs]?\s+)?",
+    ),
 )
 
 LANGUAGES: dict[str, Language] = {"en": ENGLISH, "de": GERMAN}
