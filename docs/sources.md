@@ -113,10 +113,12 @@ the model servers' keys. Nothing Kittum caches, stores, records, or seals may ho
 ### Startup rule
 
 Every configured key and password must be at least 12 characters long, not a common password, and
-not part of what Kittum itself sends (its name, the User-Agent, the stand-ins below). Kittum cannot
-tell a shorter or ordinary value from ordinary content. The server, the worker, the CLI, and
-recording refuse to start otherwise, with a message that names the setting and the rule. The dev
-and CI database password is `kittum-local-dev`.
+not part of what Kittum itself sends (its name, the User-Agent, the stand-ins below), in any letter
+case. The contact address (`KITTUM_CONTACT_EMAIL`) must not be part of what Kittum itself sends
+either, so scrubbing never writes the configured address back out as a stand-in. Kittum cannot tell
+a shorter or ordinary value from ordinary content. The server, the worker, the CLI, and recording
+refuse to start otherwise, with a message that names the setting and the rule. The dev and CI
+database password is `kittum-local-dev`.
 
 ### Where values go
 
@@ -136,21 +138,24 @@ or a target that is not http or https is a source error. The attempt row lists e
 One matcher, used by the gateway's scrub, the recording checks, and the seal scan, recognises each
 value in exactly these spellings:
 
-- each character written literally, as `%XX` for each of its UTF-8 bytes (hex digits in either
-  case, whether or not the character needs encoding), as a JSON `\uXXXX` escape, or as a JSON
-  backslash escape (`\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`); `+` for a space; chosen
-  independently for each character;
-- the base64 and base64url form of the value, at each of the three alignments it can take inside
-  longer base64 text.
+- each character in either letter case (including multi-character case expansions such as `ß` to
+  `SS`, with each expanded character in either case), written literally, as `%XX` for each of its
+  UTF-8 bytes (hex digits in either case, whether or not the character needs encoding), as a JSON
+  `\uXXXX` escape, or as a JSON backslash escape (`\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`);
+  `+` for a space; the case and the spelling chosen independently for each character;
+- the base64 and base64url form of the value as configured, of the value all in lower case, and of
+  the value all in upper case, at each of the three alignments it can take inside longer base64
+  text. These forms are exact, because the case of a base64 character carries data.
 
-It recognises nothing else: not the value in another letter case, not split by line breaks, not in
-other encodings. A search takes time linear in the size of what is searched.
+A server that echoes a hex token or a mail address in another case is caught this way. The matcher
+recognises nothing else: not split by line breaks, not in other encodings, not base64 of the value
+in mixed case. A search takes time linear in the size of what is searched.
 
 ### Responses
 
-Every hop's response is scrubbed: in its URL, its headers, and a text body, each spelling of a
-value is replaced by `contact@example.invalid` for the contact address and by `[redacted]` for the
-others (percent-encoded where the value was). Whether a body is text is decided from its bytes: a
+Every hop's response is scrubbed: in its URL, its headers, and a text body, the whole span of each
+spelling of a value is replaced by `contact@example.invalid` for the contact address and by
+`[redacted]` for the others (percent-encoded where the value was not written literally). Whether a body is text is decided from its bytes: a
 body that decodes in its declared charset or as UTF-8 is text, whatever its content type says. A
 binary body is never rewritten, but it is searched; one that holds a private value is an error for
 that request, and nothing of it is stored or cached.

@@ -102,6 +102,7 @@ from kittum.app.lifecycle import (
     rejudge_screening,
     require_lead,
     require_project_lead,
+    require_protocol_draft,
     retrieval,
     source_yaml,
     visible_reports,
@@ -127,6 +128,7 @@ from kittum.app.open_access import (
     retry_preview,
     sought_for_retrieval,
 )
+from kittum.app.sealing import SealRefusal, explain_seal_refusal
 from kittum.app.uploads import (
     HeldUpload,
     UploadResult,
@@ -177,6 +179,7 @@ __all__ = [
     "RetrievalItem",
     "RetryPlan",
     "RetryPreview",
+    "SealRefusal",
     "SkippedSource",
     "SourceFailureView",
     "SourceProgress",
@@ -205,6 +208,7 @@ __all__ = [
     "enrichment_run",
     "ensure_actor",
     "example_protocols",
+    "explain_seal_refusal",
     "full_text",
     "full_text_records",
     "full_text_sentinels",
@@ -245,6 +249,7 @@ __all__ = [
     "request_retry",
     "require_lead",
     "require_project_lead",
+    "require_protocol_draft",
     "retrieval",
     "retry_preview",
     "run_judge_jobs",

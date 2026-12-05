@@ -13,9 +13,12 @@ still verifies offline and no new bundle can be sealed. Runs on a rolled-back co
 recorded judge and the Janus path in a worker on the same connection.
 """
 
+import sqlite3
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -27,7 +30,7 @@ from kittum.api import AppContext, create_app
 from kittum.app import job_handlers
 from kittum.app.demo import DATA, PDFS, PROTOCOL, demo_judge
 from kittum.cli import main
-from kittum.core import new_id
+from kittum.core import new_id, sha256_hex
 from kittum.db.testing import rollback_tx
 from kittum.ledger import PostgresLedger, event_hash, payload_hash
 from kittum.models import ModelRegistry
@@ -40,7 +43,6 @@ from tests.protocol.support import publish_through_api
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
-    from pathlib import Path
 
     from kittum.db import Database, Tx
 
@@ -729,10 +731,13 @@ def test_a_sealed_bundle_holds_nothing_of_the_open_draft(pg: Tx, tmp_path: Path)
     text = r.ok(r.client.get(f"{base}/protocol/source"))["text"]
     drafted = text.replace("\n  en: Nicotine re", f"\n  en: {marker} Nicotine re", 1)
     assert drafted != text
-    draft = r.ok(r.client.post(f"{base}/protocol-draft", json={"source": drafted}))
+    as_lead = {"X-Kittum-Reviewer": lead}
+    draft = r.ok(r.client.post(f"{base}/protocol-draft", json={"source": drafted}, headers=as_lead))
     saved = r.ok(
         r.client.put(
-            f"{base}/protocol-draft", json={"revision": draft["revision"], "source": drafted}
+            f"{base}/protocol-draft",
+            json={"revision": draft["revision"], "source": drafted},
+            headers=as_lead,
         )
     )
 
@@ -743,4 +748,65 @@ def test_a_sealed_bundle_holds_nothing_of_the_open_draft(pg: Tx, tmp_path: Path)
     r.ok(r.client.post(f"{base}/protocol-draft/publish", json=published))
     refused = r.client.post(f"{base}/reports/bundle", json={"actor_id": lead})
     assert refused.status_code == 409, refused.text
-    assert "holds a configured private value" in refused.json()["detail"]
+    detail = refused.json()["detail"]
+    assert (detail["file"], detail["artifact"]) == ("kittum.sqlite", None)
+    assert "holds a configured private value" in detail["message"]
+    assert "cannot be left out" in detail["message"]  # Kittum writes it from the records
+
+
+def test_a_file_the_seal_scan_refuses_is_named_and_the_lead_can_seal_without_it(
+    pg: Tx, tmp_path: Path
+) -> None:
+    """A database export the lead imported names the account it was exported from, the
+    review's contact address in capitals. The seal is refused with the file, what it is, why,
+    and the way on. Sealing again with the file left out lists it by hash with the lead's
+    reason, and the bundle verifies."""
+    r = Review(pg, tmp_path)
+    r.ctx.settings = replace(r.ctx.settings, contact_email="librarian@example.org")
+    project = r.ok(r.client.post("/api/projects", json={"name": "NRT", "lead_name": "Morgan"}), 201)
+    pid, lead = project["id"], project["members"][0]["actor_id"]
+    base = f"/api/projects/{pid}"
+    source = r.ok(r.client.post("/api/protocol/parse", json={"text": PROTOCOL.read_text()}))
+    publish_through_api(r.client, pid, source["source"], lead)
+    plan = {"topic_id": "TRIALS", "source": "citation_search", "platform": "Lists", "strategy": "x"}
+    export = "Exported by LIBRARIAN@EXAMPLE.ORG\n" + (DATA / "citation_search.ris").read_text()
+    body = {"plan": plan, "data": export, "format": "ris", "actor_id": lead}
+    r.ok(r.client.post(f"{base}/search/import", json=body))
+
+    refused = r.client.post(f"{base}/reports/bundle", json={"actor_id": lead})
+    assert refused.status_code == 409, refused.text
+    detail = refused.json()["detail"]
+    digest = sha256_hex(export.encode())
+    assert (detail["file"], detail["artifact"]) == (f"artifacts/{digest}", digest)
+    assert detail["reason"].startswith("holds a configured private value")
+    assert detail["about"].startswith("Raw response, from ledger event ")
+    assert "Lists" in detail["about"]  # the search it came in with
+    for part in (detail["file"], detail["about"], detail["reason"], "seal again and leave"):
+        assert part in detail["message"], part
+    assert "librarian@example.org" not in refused.text.lower()  # named, never quoted
+
+    for blank in ("", "   \t\n"):
+        bad = r.client.post(
+            f"{base}/reports/bundle", json={"actor_id": lead, "withhold_artifacts": {digest: blank}}
+        )
+        assert bad.status_code == 422, bad.text
+        bad_source = r.client.post(
+            f"{base}/reports/bundle",
+            json={"actor_id": lead, "withhold_sources": {"citation_search": blank}},
+        )
+        assert bad_source.status_code == 422, bad_source.text
+
+    reason = "the export names the account it was made from"
+    leave_out = {"actor_id": lead, "withhold_artifacts": {digest: f"  {reason}  "}}
+    sealed = r.ok(r.client.post(f"{base}/reports/bundle", json=leave_out))
+    bundle = Path(sealed["path"])
+    assert not (bundle / "artifacts" / digest).exists()
+    with sqlite3.connect(bundle / "kittum.sqlite") as db:
+        row = db.execute(
+            "select included, withheld_reason from artifact where hash = ?", (digest,)
+        ).fetchone()
+    assert row == (0, f"request: {reason}")
+    events = r.ctx.require_ledger().events(pg, UUID(pid))
+    seal_event = next(e for e in events if e.type == "ledger.bundle_sealed")
+    assert seal_event.payload["withheld_artifacts"] == {digest: f"request: {reason}"}
+    assert main(["verify", str(bundle)]) == 0

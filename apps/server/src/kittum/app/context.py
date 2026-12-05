@@ -15,12 +15,12 @@ import logging
 import os
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from uuid import UUID
 
 from kittum.app.enrichment import ENRICHMENT_JOB, enrichment_handler
 from kittum.app.open_access import OPEN_ACCESS_JOB, open_access_handler
-from kittum.core import Clock, KittumError, NotFoundError, SystemClock
+from kittum.core import Clock, KittumError, NotFoundError, PrivateValues, SystemClock
 from kittum.db import Database
 from kittum.extraction import JOB_KIND as EXTRACTION_JOB
 from kittum.extraction import run_handler
@@ -152,7 +152,7 @@ replay refuses recordings without it."""
 SECRET_LENGTH = 12
 """The shortest key or password Kittum accepts (`check_secrets`)."""
 
-# Passwords common enough to stand in ordinary text despite their length.
+# Passwords common enough to stand in ordinary text despite their length, in lower case.
 _COMMON_SECRETS = frozenset({"administrator", "changeme1234", "password1234", "postgrespostgres"})
 
 
@@ -176,29 +176,42 @@ def _named_secrets(settings: Settings) -> list[tuple[str, str]]:
 
 
 def check_secrets(settings: Settings) -> None:
-    """The rule for every configured key and password: Kittum must be able to tell it from
-    ordinary content, so it is at least `SECRET_LENGTH` characters long, not a common password,
-    and not part of what Kittum itself sends (its name, the User-Agent, the stand-ins the scrub
-    writes). The scrub, the recording checks and the seal scan look for every one of them, and a
-    value ordinary content holds would turn up everywhere.
+    """The rule for every configured key, password, and contact address: Kittum must be able to
+    tell each from ordinary content. Keys and passwords must be at least `SECRET_LENGTH` characters
+    long, not a common password, and not part of what Kittum itself sends (its name, the
+    User-Agent, the stand-ins the scrub writes), each in any letter case. The contact address must
+    not be part of what Kittum itself sends. Whether a value is part of what Kittum sends is asked
+    of the same matcher.
 
     The server, the worker, the CLI, and recording refuse to start otherwise: this raises
     `ConfigurationError` naming the setting and the rule."""
-    own = [
-        s.lower() for s in ("kittum", user_agent(), CONTACT_PLACEHOLDER, REDACTED, REPLAY_PREFIX)
-    ]
+    own = (
+        "kittum",
+        user_agent(),
+        CONTACT_PLACEHOLDER,
+        quote(CONTACT_PLACEHOLDER, safe=""),
+        REDACTED,
+        quote(REDACTED, safe=""),
+        REPLAY_PREFIX,
+    )
     for name, value in _named_secrets(settings):
-        folded = value.lower()
         if (
             len(value) >= SECRET_LENGTH
-            and folded not in _COMMON_SECRETS
-            and not any(folded in v for v in own)
+            and value.lower() not in _COMMON_SECRETS
+            and not any(PrivateValues([value]).holds(sent) for sent in own)
         ):
             continue
         raise ConfigurationError(
             f"{name} must be at least {SECRET_LENGTH} characters long, not a common password,"
             " and not part of what Kittum itself sends, so that Kittum can tell it from ordinary"
             ' content; set a longer one (docs/sources.md, "Private values")'
+        )
+    if settings.contact_email and any(
+        PrivateValues([settings.contact_email]).holds(sent) for sent in own
+    ):
+        raise ConfigurationError(
+            "KITTUM_CONTACT_EMAIL must not be part of what Kittum itself sends, so that Kittum can"
+            ' tell it from the stand-ins it writes (docs/sources.md, "Private values")'
         )
 
 

@@ -6,8 +6,7 @@ The supporting reference pages are:
 
 - [Sources](docs/sources.md) for search and enrichment sources.
 - [Document and model tools](docs/document-tools.md) for parsers, OCR, and models.
-- [Standards and regulation](docs/standards.md) for the mapping to PRISMA, RAISE, the EU AI Act,
-  GDPR, and quality frameworks.
+- [Standards](docs/standards.md) for the mapping to PRISMA, RAISE, and quality frameworks.
 
 Kittum's core does not depend on any jurisdiction. It rests on these principles:
 
@@ -48,11 +47,11 @@ The review follows a fixed shape:
 Searches go stale, and many review settings cap their age at submission, so a review usually ends
 with an update search. New scopes often arrive late, after screening has started.
 
-## Where the value is
+## Design choices
 
-The pipeline is commodity; the evidence layer is where the value is. Inference costs little next to reviewer time, so Kittum spends compute on recall and on
-verification, not on picking the cheapest model. Three corrections change what "evidence layer"
-means in practice.
+Model inference costs little next to reviewer time, so Kittum spends compute on recall and on
+verification rather than on minimizing model calls. Three data-model and statistical choices shape
+the system.
 
 **The unit of inclusion is the study, not the record.** A checker asks how many studies the
 relevant records belong to. Kittum keeps search records, reports, studies, and PDF files as
@@ -65,10 +64,10 @@ screened corpus. It does not rescreen everything.
 **Recall cannot be certified statistically at typical review scale.** Most search topics have tens
 of relevant records. If all 10 relevant records of a topic are found, the one-sided 95% lower
 confidence bound on recall is 74%. A miss rate below 2.5% at the same level needs at least 119
-relevant records with no misses. (Kittum states every bound as one-sided 95% Clopper-Pearson.) The
-honest pitch for AI screening is that it finds studies humans miss. It is not that it cuts the
-human reading load on critical topics. Workload savings are real only for large searches, such as
-indirect comparisons or broad sweeps over many scopes.
+relevant records with no misses. (Kittum states every bound as one-sided 95% Clopper-Pearson.) AI
+screening in Kittum therefore serves to catch studies humans miss, rather than to reduce human
+reading load on critical topics. Workload reductions apply only to large searches, such as indirect
+comparisons or broad sweeps over many scopes.
 
 ## Screening modes
 
@@ -141,9 +140,16 @@ A project has one open draft of its next version, shared by everyone who edits i
 saves it as the lead types. Each save names the revision it was written on, and a save, discard, or
 publication on an older revision is refused with the draft as it is now, so no edit overwrites one
 its author has not seen. A draft is not part of the review's record: saving one appends nothing to
-the ledger, and no sealed bundle holds any of it. Publishing it, which only a lead may do, is one
-transaction: it writes the content-addressed version, appends `protocol.published`, and deletes
-the draft. The server assigns the label. The first version keeps the label it was written with;
+the ledger, and no sealed bundle holds any of it.
+
+Who may do what with the draft follows from the project roles (lead, reviewer, auditor,
+adjudicator). Only the lead's role may edit the protocol, so only a lead may start, save, discard,
+or publish the draft. Any other member may read it, and the workbench shows it to them read-only
+and says why. Someone who is not a member gets the answer a project they cannot see gives: not
+found. The server checks this in one place for every draft request (`require_protocol_draft`).
+
+Publishing the draft is one transaction: it writes the content-addressed version, appends
+`protocol.published`, and deletes the draft. The server assigns the label. The first version keeps the label it was written with;
 each later one counts up the last number of the version in force (0.3 to 0.4, 1.9 to 1.10). A
 version the same as the one in force apart from its label is refused.
 
@@ -676,6 +682,14 @@ The deliverable is "the result plus the database". Kittum seals a bundle at even
   reconciliation, that every accepted value has an anchor, and that the extracted values in
   `reports/extraction/` match the acceptances in the ledger.
 
+Before the seal, every file is scanned for the deployment's private values
+([Sources](docs/sources.md), "Sealed bundles"). A file that holds one, or that the scan cannot read
+through, stops the seal. The lead is told the file, what it is (the audit trail's name for it and
+the ledger event that brought it in), and the reason. An artifact cannot be replaced, because the
+ledger names it by hash, but the lead may seal again without it: the bundle then lists it as a
+restricted artifact, by hash with the lead's reason. A file Kittum writes itself, such as
+`kittum.sqlite` or a report, cannot be left out.
+
 The acceptance test for the bundle: pick any cell in an exported results table and trace it to the
 accepted value, its PDF regions, and the human approval.
 
@@ -868,20 +882,18 @@ requires. [Dependencies](docs/dependencies.md) has the evaluation of every depen
 
 ## Data protection and confidentiality
 
-Unpublished study reports can contain pseudonymized health data and trade secrets. The terms under
-which a review receives them often bind more tightly than GDPR.
+Unpublished study reports can contain pseudonymized health data and trade secrets, and the terms
+under which a review receives them often restrict sharing further.
 
 - Kittum does not decide which content may leave the deployment. It calls the model servers the
-  deployment configures, local or hosted. Choosing them, and the terms behind a hosted API (EU
-  processing, a data processing agreement, zero retention, no training on inputs, the document
-  owner's sign-off for confidential documents), is the operator's responsibility.
+  deployment configures, local or hosted. Choosing them, and the terms behind a hosted API (zero
+  retention, no training on inputs, the document owner's sign-off for confidential documents), is
+  the operator's responsibility.
 - Every model call records the recipe, its serving (vLLM, Ollama, hosted), and the endpoint's base
   URL, so the AI disclosure states where content went. A hosted API's key comes from an
   environment variable and is never stored, logged, or exported.
 - From a long study report, Kittum ingests the core report and the results tables, and leaves out
   patient listings unless a review needs them.
-- An operator who reviews documents for their owner usually acts as a processor. A data protection
-  impact assessment comes before the first confidential document.
 
 ## Risks
 

@@ -5,12 +5,24 @@ import { commands, userEvent } from "vite-plus/test/browser";
 
 import { makeMockWorkbench } from "../data/mock/index.ts";
 import type { MockOptions } from "../data/mock/index.ts";
+import { ClockContext } from "../lib/clock.ts";
+import type { Clock } from "../lib/clock.ts";
 import { PROJECTS, REVIEWER } from "../data/mock/protocol.ts";
 import { rememberReviewer } from "../screens/project.tsx";
 import { createAppRouter } from "../router.tsx";
 import "../styles.css";
 
-export function mount(path: string, options: MockOptions = {}) {
+/** A clock that moves only when the test moves it. */
+export class ManualClock implements Clock {
+  private at = 0;
+  readonly now = () => this.at;
+  advance(ms: number) {
+    this.at += ms;
+  }
+}
+
+/** The workbench on the mock at `path`; with `clock`, the screens count time on it. */
+export function mount(path: string, { clock, ...options }: MockOptions & { clock?: Clock } = {}) {
   const workbench = makeMockWorkbench(options);
   // The mock's reviewer is at the workbench in every project.
   for (const project of PROJECTS) rememberReviewer(project.id, REVIEWER);
@@ -19,7 +31,8 @@ export function mount(path: string, options: MockOptions = {}) {
   container.style.height = "900px";
   document.body.replaceChildren(container);
   const root = createRoot(container);
-  root.render(<RouterProvider router={router} />);
+  const app = <RouterProvider router={router} />;
+  root.render(clock ? <ClockContext value={clock}>{app}</ClockContext> : app);
   return { workbench, unmount: () => root.unmount() };
 }
 

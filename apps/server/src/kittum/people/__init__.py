@@ -61,6 +61,16 @@ def members(tx: Tx, project_id: Id) -> list[Member]:
     return sorted(people, key=lambda m: min(ROLE_ORDER.index(r) for r in m.roles))
 
 
+def roles_of(tx: Tx, project_id: Id, actor_id: Id) -> tuple[MemberRole, ...]:
+    """The person's roles in the project, in `ROLE_ORDER`; empty for someone who is not on it."""
+    rows = tx.execute(
+        "select role from project_member where project_id = %s and actor_id = %s",
+        (project_id, actor_id),
+    ).fetchall()
+    held = {r["role"] for r in rows}
+    return tuple(r for r in ROLE_ORDER if r in held)
+
+
 def is_lead(tx: Tx, project_id: Id, actor_id: Id) -> bool:
     """Whether the person is a methods lead of the project."""
     row = tx.execute(
@@ -70,4 +80,4 @@ def is_lead(tx: Tx, project_id: Id, actor_id: Id) -> bool:
     return row is not None
 
 
-__all__ = ["ROLE_ORDER", "Member", "MemberRole", "is_lead", "members", "record_roles"]
+__all__ = ["ROLE_ORDER", "Member", "MemberRole", "is_lead", "members", "record_roles", "roles_of"]

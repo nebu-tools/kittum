@@ -88,7 +88,9 @@ def test_waterfall_keeps_the_first_pdf_and_records_source_licence_and_attempts(p
         "not_pdf",
         "acquired",
     ]
-    (row,) = acquisitions(pg, acquisition.document.id)
+    # The document is content-addressed: other projects in the database may have acquired the
+    # same PDF, so only this project's acquisitions count here.
+    (row,) = [r for r in acquisitions(pg, acquisition.document.id) if r["project_id"] == project]
     assert (row["source"], row["licence"], row["event_id"]) == ("openalex", "cc-by", event.event_id)
     assert row["acquired_at"] == WHEN
 
@@ -105,10 +107,8 @@ def test_waterfall_keeps_the_first_pdf_and_records_source_licence_and_attempts(p
     )
     assert again.acquisition is not None
     assert again.acquisition.document.id == acquisition.document.id
-    assert [r["source"] for r in acquisitions(pg, acquisition.document.id)] == [
-        "openalex",
-        "europepmc",
-    ]
+    ours = [r for r in acquisitions(pg, acquisition.document.id) if r["project_id"] == project]
+    assert [r["source"] for r in ours] == ["openalex", "europepmc"]
 
 
 def test_a_waterfall_without_a_pdf_is_recorded_as_failed(pg):
@@ -196,9 +196,16 @@ def test_a_supplement_named_as_the_article_is_a_wrong_document_and_the_waterfall
     ]
     assert outcome.acquisition is not None
     assert (outcome.acquisition.source, outcome.acquisition.document.page_count) == ("pmc", 13)
+    # The checklist was not kept: not in the store, and no acquisition of this project names it.
+    # (Another project in the database may hold the same PDF as a document of its own.)
     checklist = sha256_hex((JMIR / "app2.pdf").read_bytes())
-    stored = pg.execute("select 1 from document where artifact_hash = %s", (checklist,)).fetchone()
-    assert stored is None
+    assert not artifacts.exists(checklist)
+    kept = pg.execute(
+        "select 1 from acquisition a join document d on d.id = a.document_id"
+        " where a.project_id = %s and d.artifact_hash = %s",
+        (project, checklist),
+    ).fetchone()
+    assert kept is None
     (event,) = ledger.events(pg, project)
     assert event.type == ACQUIRED
     assert [a["outcome"] for a in event.payload["attempts"]] == ["wrong_document", "acquired"]

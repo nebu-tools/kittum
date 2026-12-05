@@ -9743,6 +9743,77 @@
         "title": "ScreeningTable",
         "type": "object"
       },
+      "SealConflict": {
+        "additionalProperties": false,
+        "description": "Why the bundle was not sealed: the seal scan's refusal, or a broken chain as text.",
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SealRefusal"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "SealConflict",
+        "type": "object"
+      },
+      "SealRefusal": {
+        "additionalProperties": false,
+        "description": "Why a bundle was not sealed, for the lead.",
+        "properties": {
+          "about": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "About"
+          },
+          "artifact": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact"
+          },
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message",
+          "file",
+          "reason",
+          "artifact",
+          "about"
+        ],
+        "title": "SealRefusal",
+        "type": "object"
+      },
       "SealRequest": {
         "additionalProperties": false,
         "properties": {
@@ -9759,6 +9830,13 @@
               }
             ],
             "title": "Cutoff Seq"
+          },
+          "withhold_artifacts": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Withhold Artifacts",
+            "type": "object"
           },
           "withhold_sources": {
             "additionalProperties": {
@@ -16648,6 +16726,16 @@
               "title": "Revision",
               "type": "integer"
             }
+          },
+          {
+            "description": "The caller's actor ID. A stand-in until the API has authentication.",
+            "in": "header",
+            "name": "X-Kittum-Reviewer",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id",
+              "description": "The caller's actor ID. A stand-in until the API has authentication."
+            }
           }
         ],
         "responses": {
@@ -16671,7 +16759,7 @@
         ]
       },
       "get": {
-        "description": "The project's open draft; 404 when none is open.",
+        "description": "The project's open draft, for any member; 404 when none is open.",
         "operationId": "getProtocolDraft",
         "parameters": [
           {
@@ -16682,6 +16770,16 @@
               "format": "uuid",
               "title": "Project Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "The caller's actor ID. A stand-in until the API has authentication.",
+            "in": "header",
+            "name": "X-Kittum-Reviewer",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id",
+              "description": "The caller's actor ID. A stand-in until the API has authentication."
             }
           }
         ],
@@ -16724,6 +16822,16 @@
               "format": "uuid",
               "title": "Project Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "The caller's actor ID. A stand-in until the API has authentication.",
+            "in": "header",
+            "name": "X-Kittum-Reviewer",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id",
+              "description": "The caller's actor ID. A stand-in until the API has authentication."
             }
           }
         ],
@@ -16775,6 +16883,16 @@
               "format": "uuid",
               "title": "Project Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "The caller's actor ID. A stand-in until the API has authentication.",
+            "in": "header",
+            "name": "X-Kittum-Reviewer",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id",
+              "description": "The caller's actor ID. A stand-in until the API has authentication."
             }
           }
         ],
@@ -17132,7 +17250,7 @@
     },
     "/api/projects/{project_id}/reports/bundle": {
       "post": {
-        "description": "Seal the handover bundle with every report, at the cutoff or the ledger head.",
+        "description": "Seal the handover bundle with every report, at the cutoff or the ledger head. A file the\nseal scan refuses is a 409 that names it, says what it is and why, and how to go on.",
         "operationId": "sealReportBundle",
         "parameters": [
           {
@@ -17166,6 +17284,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SealConflict"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "422": {
             "content": {

@@ -1,7 +1,7 @@
 """The rule for configured keys and passwords, and the refusal to start that enforces it.
 
 Every key and password must be at least 12 characters long, not a common password, and not part
-of what Kittum itself sends. The server, the worker, the CLI and recording all refuse to start
+of what Kittum itself sends, in any letter case. The server, the worker, the CLI and recording all refuse to start
 otherwise, with a message that names the setting and the rule, and never the value.
 """
 
@@ -51,6 +51,18 @@ REFUSED = [
         "example.invalid",
         id="part-of-what-kittum-sends",
     ),
+    pytest.param(
+        replace(BASE, database_url="postgresql://kittum:PassWord1234@db/kittum"),
+        "the database password in KITTUM_DATABASE_URL",
+        "PassWord1234",
+        id="common-in-another-case",
+    ),
+    pytest.param(
+        replace(BASE, core_api_key="EXAMPLE.INVALID"),
+        "KITTUM_CORE_API_KEY",
+        "EXAMPLE.INVALID",
+        id="part-of-what-kittum-sends-in-another-case",
+    ),
 ]
 
 
@@ -67,6 +79,41 @@ def test_the_dev_password_and_long_keys_are_taken_and_all_of_them_are_private() 
     settings = replace(BASE, openalex_api_key="oa-key-5f1c2d9e", contact_email="me@example.org")
     check_secrets(settings)
     assert set(credentials(settings).private) >= {"kittum-local-dev", "oa-key-5f1c2d9e"}
+
+
+@pytest.mark.parametrize(
+    "contact_email",
+    [
+        "contact@example.invalid",
+        "CONTACT@EXAMPLE.INVALID",
+        "example.invalid",
+        "contact%40example.invalid",
+        "[redacted]",
+        "kittum",
+    ],
+)
+def test_a_contact_address_matching_a_stand_in_is_refused(
+    contact_email: str, tmp_path: Path
+) -> None:
+    settings = replace(BASE, contact_email=contact_email)
+    rule = r"^KITTUM_CONTACT_EMAIL must not be part of what Kittum itself sends"
+    with pytest.raises(ConfigurationError, match=rule):
+        check_secrets(settings)
+    with pytest.raises(ConfigurationError, match=rule):
+        AppContext.from_settings(settings)
+    store = FilesystemStore(tmp_path)
+    with pytest.raises(ConfigurationError, match=rule):
+        build_gateway(
+            replace(settings, gateway_record=tmp_path / "s"),
+            None,
+            store,
+            SystemClock(),  # type: ignore[arg-type]
+        )
+
+
+def test_a_short_contact_address_not_matching_a_stand_in_is_accepted() -> None:
+    check_secrets(replace(BASE, contact_email="a@b.co"))
+    check_secrets(replace(BASE, contact_email="administrator"))
 
 
 @pytest.mark.parametrize(("settings", "name", "value"), REFUSED)

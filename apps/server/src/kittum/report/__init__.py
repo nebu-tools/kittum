@@ -36,7 +36,7 @@ search, corpus, judge, screening, report) at import.
 from typing import TYPE_CHECKING, Literal, get_args
 
 from psycopg.types.json import Jsonb
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from kittum.core import Id, KittumError, Record, Sha256, SystemClock, canonical_json, new_id
 from kittum.ledger import EXPORTERS as LEDGER_EXPORTERS
@@ -55,6 +55,7 @@ from kittum.report.audit import (
     StageDisclosure,
     TracedEvent,
     TracedOccurrence,
+    artifact_origin,
     as_of,
     check_artifact,
     events,
@@ -320,6 +321,17 @@ class RightsProfile(Record):
     withhold_artifacts: dict[str, str] = Field(default_factory=dict)
     """Artifact hash -> reason."""
 
+    @field_validator("withhold_sources", "withhold_artifacts")
+    @classmethod
+    def _non_empty_reasons(cls, value: dict[str, str]) -> dict[str, str]:
+        cleaned: dict[str, str] = {}
+        for key, reason in value.items():
+            trimmed = reason.strip()
+            if not trimmed:
+                raise ValueError(f"withholding reason for {key!r} must not be empty")
+            cleaned[key] = trimmed
+        return cleaned
+
 
 def bundle_reports(review: Review) -> dict[str, bytes]:
     """Every target the review renders, by bundle path: `reports/<target>/<file>`."""
@@ -475,6 +487,7 @@ __all__ = [
     "TracedOccurrence",
     "WorkingExport",
     "apply_decision_import",
+    "artifact_origin",
     "as_of",
     "bundle_reports",
     "calls_of",

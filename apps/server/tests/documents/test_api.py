@@ -47,11 +47,17 @@ def test_upload_render_and_anchor_through_the_api(pg):
         assert image.status_code == 200 and image.headers["content-type"] == "image/png"
         pixmap = pymupdf.Pixmap(image.content)
         assert abs(pixmap.width - 595.28 * scale) <= 1 and abs(pixmap.height - 793.7 * scale) <= 1
-        renders = pg.execute("select artifact_hash from page_render").fetchall()
+        # The document is content-addressed and may have been rendered before this test; one
+        # render per page and scale either way, and this store holds its bytes.
+        rendered = (
+            "select artifact_hash from page_render where document_id = %s and page = 7"
+            " and scale = %s"
+        )
+        renders = pg.execute(rendered, (document_id, scale)).fetchall()
         assert len(renders) == 1 and artifacts.get(renders[0]["artifact_hash"]) == image.content
         cached = client.get(f"/api/documents/{document_id}/pages/7/image", params={"scale": scale})
         assert cached.content == image.content
-        assert len(pg.execute("select * from page_render").fetchall()) == 1
+        assert len(pg.execute(rendered, (document_id, scale)).fetchall()) == 1
 
         words = client.get(f"/api/layers/{layer_id}/pages/7/words").json()
         assert words["width"] == 595.28

@@ -159,27 +159,33 @@ def test_a_completion_holding_a_key_or_the_contact_address_is_not_recorded(
 ) -> None:
     """A record that names the contact address goes into the prompt; a recipe whose extra body
     carries the key sends it in the request bytes. Neither may be written, nor scrubbed (the
-    recorded hashes would no longer match), so recording refuses and says where, not what."""
+    recorded hashes would no longer match), so recording refuses and says where, not what. The
+    address and the key count in any letter case: a record prints the address in capitals."""
     monkeypatch.setenv("JUDGE_KEY", KEY)
     recipe = ModelRegistry.load().get(CONFIG.model_id)
     path = tmp_path / "judge-recordings"
-    mailed = ScreeningItem(
-        item_ref="occ-mailed",
-        stage="title_abstract",
-        title=CHEMO_NAIVE.title,
-        text=f"{CHEMO_NAIVE.text}\nCorrespondence: {CONTACT}",
-    )
-    server = HostedJudge((mailed,))
-    with pytest.raises(LlmRecordingRefused, match="its request holds") as refused:
-        run_judge(mailed, SCOPE, CRITERIA, CONFIG, _live(recipe, server, MemoryStore(), path))
-    assert CONTACT not in str(refused.value).lower()
+    for written in (CONTACT, CONTACT.upper()):
+        mailed = ScreeningItem(
+            item_ref="occ-mailed",
+            stage="title_abstract",
+            title=CHEMO_NAIVE.title,
+            text=f"{CHEMO_NAIVE.text}\nCorrespondence: {written}",
+        )
+        server = HostedJudge((mailed,))
+        with pytest.raises(LlmRecordingRefused, match="its request holds") as refused:
+            run_judge(mailed, SCOPE, CRITERIA, CONFIG, _live(recipe, server, MemoryStore(), path))
+        assert CONTACT not in str(refused.value).lower()
 
-    keyed = recipe.model_copy(update={"extra_body": {**recipe.extra_body, "api_token": KEY}})
-    server = HostedJudge()
-    with pytest.raises(LlmRecordingRefused, match="its raw request holds") as refused:
-        run_judge(CHEMO_NAIVE, SCOPE, CRITERIA, CONFIG, _live(keyed, server, MemoryStore(), path))
-    assert KEY not in str(refused.value)
+    for written in (KEY, KEY.upper()):
+        extra = {**recipe.extra_body, "api_token": written}
+        keyed = recipe.model_copy(update={"extra_body": extra})
+        server = HostedJudge()
+        with pytest.raises(LlmRecordingRefused, match="its raw request holds") as refused:
+            run_judge(
+                CHEMO_NAIVE, SCOPE, CRITERIA, CONFIG, _live(keyed, server, MemoryStore(), path)
+            )
+        assert KEY not in str(refused.value).lower()
+        assert len(server.seen) == 1  # it was asked
 
-    # Both were asked, and neither left a trace.
-    assert len(server.seen) == 1
+    # Nothing left a trace.
     assert not path.exists() or not list(path.glob("[!.]*"))

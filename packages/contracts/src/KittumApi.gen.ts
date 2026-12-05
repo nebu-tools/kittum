@@ -217,6 +217,8 @@ export type SourceText = { readonly "text": string }
 export const SourceText = Schema.Struct({ "text": Schema.String.annotate({ "title": "Text" }) }).annotate({ "title": "SourceText", "identifier": "SourceText" })
 export type SealedBundle = { readonly "cutoff_seq": number, readonly "key_id": string, readonly "manifest_hash": string, readonly "path": string }
 export const SealedBundle = Schema.Struct({ "cutoff_seq": Schema.Number.annotate({ "title": "Cutoff Seq" }).check(Schema.isInt().annotate({ "expected": "an integer" })), "key_id": Schema.String.annotate({ "title": "Key Id" }), "manifest_hash": Schema.String.annotate({ "title": "Manifest Hash" }), "path": Schema.String.annotate({ "title": "Path" }) }).annotate({ "title": "SealedBundle", "identifier": "SealedBundle" })
+export type SealRefusal = { readonly "about": string | null, readonly "artifact": string | null, readonly "file": string, readonly "message": string, readonly "reason": string }
+export const SealRefusal = Schema.Struct({ "about": Schema.Union([Schema.String, Schema.Null]).annotate({ "title": "About" }), "artifact": Schema.Union([Schema.String, Schema.Null]).annotate({ "title": "Artifact" }), "file": Schema.String.annotate({ "title": "File" }), "message": Schema.String.annotate({ "title": "Message" }), "reason": Schema.String.annotate({ "title": "Reason" }) }).annotate({ "title": "SealRefusal", "description": "Why a bundle was not sealed, for the lead.", "identifier": "SealRefusal" })
 export type TargetInfo = { readonly "id": string, readonly "renderable": boolean }
 export const TargetInfo = Schema.Struct({ "id": Schema.String.annotate({ "title": "Id" }), "renderable": Schema.Boolean.annotate({ "title": "Renderable" }) }).annotate({ "title": "TargetInfo", "identifier": "TargetInfo" })
 export type Target = string
@@ -331,8 +333,8 @@ export type DraftPublish = { readonly "approved_by": Id, readonly "reason"?: str
 export const DraftPublish = Schema.Struct({ "approved_by": Id, "reason": Schema.optionalKey(Schema.Union([Schema.String, Schema.Null]).annotate({ "title": "Reason" })), "revision": Schema.Number.annotate({ "title": "Revision" }).check(Schema.isInt().annotate({ "expected": "an integer" })) }).annotate({ "title": "DraftPublish", "identifier": "DraftPublish" })
 export type ProtocolVersionSummary = { readonly "content_hash": string, readonly "created_at": string, readonly "id": Id, readonly "parent_id": Id | null, readonly "published_at": string, readonly "version_label": string }
 export const ProtocolVersionSummary = Schema.Struct({ "content_hash": Schema.String.annotate({ "title": "Content Hash" }), "created_at": Schema.String.annotate({ "title": "Created At", "format": "date-time" }), "id": Id, "parent_id": Schema.Union([Id, Schema.Null]), "published_at": Schema.String.annotate({ "title": "Published At", "format": "date-time" }), "version_label": Schema.String.annotate({ "title": "Version Label" }) }).annotate({ "title": "ProtocolVersionSummary", "identifier": "ProtocolVersionSummary" })
-export type SealRequest = { readonly "actor_id": Id, readonly "cutoff_seq"?: number | null, readonly "withhold_sources"?: { readonly [x: string]: string } }
-export const SealRequest = Schema.Struct({ "actor_id": Id, "cutoff_seq": Schema.optionalKey(Schema.Union([Schema.Int, Schema.Null]).annotate({ "title": "Cutoff Seq" })), "withhold_sources": Schema.optionalKey(Schema.Record(Schema.String, Schema.String).annotate({ "title": "Withhold Sources" })) }).annotate({ "title": "SealRequest", "identifier": "SealRequest" })
+export type SealRequest = { readonly "actor_id": Id, readonly "cutoff_seq"?: number | null, readonly "withhold_artifacts"?: { readonly [x: string]: string }, readonly "withhold_sources"?: { readonly [x: string]: string } }
+export const SealRequest = Schema.Struct({ "actor_id": Id, "cutoff_seq": Schema.optionalKey(Schema.Union([Schema.Int, Schema.Null]).annotate({ "title": "Cutoff Seq" })), "withhold_artifacts": Schema.optionalKey(Schema.Record(Schema.String, Schema.String).annotate({ "title": "Withhold Artifacts" })), "withhold_sources": Schema.optionalKey(Schema.Record(Schema.String, Schema.String).annotate({ "title": "Withhold Sources" })) }).annotate({ "title": "SealRequest", "identifier": "SealRequest" })
 export type RenderRequest = { readonly "actor_id": Id, readonly "cutoff_seq"?: number | null, readonly "identity_revision_id"?: Id | null, readonly "scope_id"?: string | null }
 export const RenderRequest = Schema.Struct({ "actor_id": Id, "cutoff_seq": Schema.optionalKey(Schema.Union([Schema.Int, Schema.Null]).annotate({ "title": "Cutoff Seq" })), "identity_revision_id": Schema.optionalKey(Schema.Union([Id, Schema.Null])), "scope_id": Schema.optionalKey(Schema.Union([Schema.String, Schema.Null]).annotate({ "title": "Scope Id" })) }).annotate({ "title": "RenderRequest", "identifier": "RenderRequest" })
 export type DecisionImportApply = { readonly "command_id": Id, readonly "data": string, readonly "file_name"?: string | null, readonly "preview_hash": string, readonly "stage_id": Id }
@@ -457,6 +459,8 @@ export type Locate = { readonly "cell"?: CellShape | null, readonly "columns"?: 
 export const Locate = Schema.Struct({ "cell": Schema.optionalKey(Schema.Union([CellShape, Schema.Null])), "columns": Schema.optionalKey(Schema.Array(Schema.String).annotate({ "title": "Columns", "default": [] })), "rows": Schema.optionalKey(Schema.Array(Schema.String).annotate({ "title": "Rows", "default": [] })), "sections": Schema.optionalKey(Schema.Array(Schema.String).annotate({ "title": "Sections", "default": [] })), "strategy": Schema.optionalKey(Schema.Literals(["table_label", "text_label"]).annotate({ "title": "Strategy", "default": "table_label" })) }).annotate({ "title": "Locate", "description": "Janus locator hints. `rows` are row labels (or text labels); `columns` column headers.", "identifier": "Locate" })
 export type AuditGauge = { readonly "audit_decided": number, readonly "audit_relevant_found": number, readonly "audit_samples": number, readonly "elusion": Interval | null, readonly "excluded_population": number, readonly "sentinels": number, readonly "sentinels_correct": number, readonly "sentinels_decided": number, readonly "strata": ReadonlyArray<AuditStratum> }
 export const AuditGauge = Schema.Struct({ "audit_decided": Schema.Number.annotate({ "title": "Audit Decided" }).check(Schema.isInt().annotate({ "expected": "an integer" })), "audit_relevant_found": Schema.Number.annotate({ "title": "Audit Relevant Found" }).check(Schema.isInt().annotate({ "expected": "an integer" })), "audit_samples": Schema.Number.annotate({ "title": "Audit Samples" }).check(Schema.isInt().annotate({ "expected": "an integer" })), "elusion": Schema.Union([Interval, Schema.Null]), "excluded_population": Schema.Number.annotate({ "title": "Excluded Population" }).check(Schema.isInt().annotate({ "expected": "an integer" })), "sentinels": Schema.Number.annotate({ "title": "Sentinels" }).check(Schema.isInt().annotate({ "expected": "an integer" })), "sentinels_correct": Schema.Number.annotate({ "title": "Sentinels Correct" }).check(Schema.isInt().annotate({ "expected": "an integer" })), "sentinels_decided": Schema.Number.annotate({ "title": "Sentinels Decided" }).check(Schema.isInt().annotate({ "expected": "an integer" })), "strata": Schema.Array(AuditStratum).annotate({ "title": "Strata" }) }).annotate({ "title": "AuditGauge", "identifier": "AuditGauge" })
+export type SealConflict = { readonly "detail": SealRefusal | string }
+export const SealConflict = Schema.Struct({ "detail": Schema.Union([SealRefusal, Schema.String]).annotate({ "title": "Detail" }) }).annotate({ "title": "SealConflict", "description": "Why the bundle was not sealed: the seal scan's refusal, or a broken chain as text.", "identifier": "SealConflict" })
 export type WorkingExportRequest = { readonly "scope_id": string, readonly "stage": Stage, readonly "topic_id"?: string | null, readonly "view"?: ExportView | null }
 export const WorkingExportRequest = Schema.Struct({ "scope_id": Schema.String.annotate({ "title": "Scope Id" }), "stage": Stage, "topic_id": Schema.optionalKey(Schema.Union([Schema.String, Schema.Null]).annotate({ "title": "Topic Id" })), "view": Schema.optionalKey(Schema.Union([ExportView, Schema.Null])) }).annotate({ "title": "WorkingExportRequest", "identifier": "WorkingExportRequest" })
 export type SheetDecision = { readonly "comment"?: string | null, readonly "outcome"?: Kittum__screening__types__Outcome | null, readonly "reason_criterion_id"?: string | null }
@@ -1060,24 +1064,30 @@ export type GetPublishedProtocol200 = PublishedProtocol
 export const GetPublishedProtocol200 = PublishedProtocol
 export type GetPublishedProtocol422 = HTTPValidationError
 export const GetPublishedProtocol422 = HTTPValidationError
+export type GetProtocolDraftParams = { readonly "X-Kittum-Reviewer": Id }
+export const GetProtocolDraftParams = Schema.Struct({ "X-Kittum-Reviewer": Schema.suspend((): Schema.Codec<Id> => Id).annotate({ "description": "The caller's actor ID. A stand-in until the API has authentication." }) })
 export type GetProtocolDraft200 = ProtocolDraft
 export const GetProtocolDraft200 = ProtocolDraft
 export type GetProtocolDraft422 = HTTPValidationError
 export const GetProtocolDraft422 = HTTPValidationError
+export type SaveProtocolDraftParams = { readonly "X-Kittum-Reviewer": Id }
+export const SaveProtocolDraftParams = Schema.Struct({ "X-Kittum-Reviewer": Schema.suspend((): Schema.Codec<Id> => Id).annotate({ "description": "The caller's actor ID. A stand-in until the API has authentication." }) })
 export type SaveProtocolDraftRequestJson = DraftSave
 export const SaveProtocolDraftRequestJson = DraftSave
 export type SaveProtocolDraft200 = ProtocolDraft
 export const SaveProtocolDraft200 = ProtocolDraft
 export type SaveProtocolDraft422 = HTTPValidationError
 export const SaveProtocolDraft422 = HTTPValidationError
+export type StartProtocolDraftParams = { readonly "X-Kittum-Reviewer": Id }
+export const StartProtocolDraftParams = Schema.Struct({ "X-Kittum-Reviewer": Schema.suspend((): Schema.Codec<Id> => Id).annotate({ "description": "The caller's actor ID. A stand-in until the API has authentication." }) })
 export type StartProtocolDraftRequestJson = DraftStart
 export const StartProtocolDraftRequestJson = DraftStart
 export type StartProtocolDraft200 = ProtocolDraft
 export const StartProtocolDraft200 = ProtocolDraft
 export type StartProtocolDraft422 = HTTPValidationError
 export const StartProtocolDraft422 = HTTPValidationError
-export type DiscardProtocolDraftParams = { readonly "revision": number }
-export const DiscardProtocolDraftParams = Schema.Struct({ "revision": Schema.Number.annotate({ "title": "Revision" }).check(Schema.isInt().annotate({ "expected": "an integer" })) })
+export type DiscardProtocolDraftParams = { readonly "revision": number, readonly "X-Kittum-Reviewer": Id }
+export const DiscardProtocolDraftParams = Schema.Struct({ "revision": Schema.Number.annotate({ "title": "Revision" }).check(Schema.isInt().annotate({ "expected": "an integer" })), "X-Kittum-Reviewer": Schema.suspend((): Schema.Codec<Id> => Id).annotate({ "description": "The caller's actor ID. A stand-in until the API has authentication." }) })
 export type DiscardProtocolDraft422 = HTTPValidationError
 export const DiscardProtocolDraft422 = HTTPValidationError
 export type PublishProtocolDraftRequestJson = DraftPublish
@@ -1112,6 +1122,8 @@ export type SealReportBundleRequestJson = SealRequest
 export const SealReportBundleRequestJson = SealRequest
 export type SealReportBundle200 = SealedBundle
 export const SealReportBundle200 = SealedBundle
+export type SealReportBundle409 = SealConflict
+export const SealReportBundle409 = SealConflict
 export type SealReportBundle422 = HTTPValidationError
 export const SealReportBundle422 = HTTPValidationError
 export type ListReportTargets200 = ReadonlyArray<TargetInfo>
@@ -2175,7 +2187,8 @@ export const make = (
   ),
     "getProtocolDraft": (projectId, options: Parameters<KittumApi["getProtocolDraft"]>[1]) => __makePathRequest(HttpClientRequest.get, [projectId], () => "/api/projects/" + __encodePathParam(projectId) + "/protocol-draft").pipe(
     Effect.flatMap((request) => request.pipe(
-      withResponse(options?.config)(HttpClientResponse.matchStatus({
+      HttpClientRequest.setHeaders({ "X-Kittum-Reviewer": options.params["X-Kittum-Reviewer"] ?? undefined }),
+      withResponse(options.config)(HttpClientResponse.matchStatus({
       "2xx": decodeSuccess(GetProtocolDraft200),
       "422": decodeError("GetProtocolDraft422", GetProtocolDraft422),
       orElse: unexpectedStatus
@@ -2184,6 +2197,7 @@ export const make = (
   ),
     "saveProtocolDraft": (projectId, options: Parameters<KittumApi["saveProtocolDraft"]>[1]) => __makePathRequest(HttpClientRequest.put, [projectId], () => "/api/projects/" + __encodePathParam(projectId) + "/protocol-draft").pipe(
     Effect.flatMap((request) => request.pipe(
+      HttpClientRequest.setHeaders({ "X-Kittum-Reviewer": options.params["X-Kittum-Reviewer"] ?? undefined }),
       HttpClientRequest.bodyJsonUnsafe(options.payload),
       withResponse(options.config)(HttpClientResponse.matchStatus({
       "2xx": decodeSuccess(SaveProtocolDraft200),
@@ -2194,6 +2208,7 @@ export const make = (
   ),
     "startProtocolDraft": (projectId, options: Parameters<KittumApi["startProtocolDraft"]>[1]) => __makePathRequest(HttpClientRequest.post, [projectId], () => "/api/projects/" + __encodePathParam(projectId) + "/protocol-draft").pipe(
     Effect.flatMap((request) => request.pipe(
+      HttpClientRequest.setHeaders({ "X-Kittum-Reviewer": options.params["X-Kittum-Reviewer"] ?? undefined }),
       HttpClientRequest.bodyJsonUnsafe(options.payload),
       withResponse(options.config)(HttpClientResponse.matchStatus({
       "2xx": decodeSuccess(StartProtocolDraft200),
@@ -2205,6 +2220,7 @@ export const make = (
     "discardProtocolDraft": (projectId, options: Parameters<KittumApi["discardProtocolDraft"]>[1]) => __makePathRequest(HttpClientRequest.delete, [projectId], () => "/api/projects/" + __encodePathParam(projectId) + "/protocol-draft").pipe(
     Effect.flatMap((request) => request.pipe(
       HttpClientRequest.setUrlParams({ "revision": options.params["revision"] as any }),
+      HttpClientRequest.setHeaders({ "X-Kittum-Reviewer": options.params["X-Kittum-Reviewer"] ?? undefined }),
       withResponse(options.config)(HttpClientResponse.matchStatus({
       "422": decodeError("DiscardProtocolDraft422", DiscardProtocolDraft422),
       "204": () => Effect.void,
@@ -2280,6 +2296,7 @@ export const make = (
       HttpClientRequest.bodyJsonUnsafe(options.payload),
       withResponse(options.config)(HttpClientResponse.matchStatus({
       "2xx": decodeSuccess(SealReportBundle200),
+      "409": decodeError("SealReportBundle409", SealReportBundle409),
       "422": decodeError("SealReportBundle422", SealReportBundle422),
       orElse: unexpectedStatus
     }))
@@ -3252,26 +3269,26 @@ readonly "getPublishedProtocol": {
     <Config extends OperationConfig | undefined = undefined>(projectId: string, options: { readonly config?: Config | undefined } | undefined): Effect.Effect<WithOptionalResponse<GetPublishedProtocol200, Config | undefined>, HttpClientError.HttpClientError | SchemaError | KittumApiError<"GetPublishedProtocol422", GetPublishedProtocol422>>;
   }
   /**
-* The project's open draft; 404 when none is open.
+* The project's open draft, for any member; 404 when none is open.
 */
 readonly "getProtocolDraft": {
-    <Config extends OperationConfig | undefined = undefined>(projectId: string, options: { readonly config: Config }): Effect.Effect<WithOptionalResponse<GetProtocolDraft200, Config>, HttpClientError.HttpClientError | SchemaError | KittumApiError<"GetProtocolDraft422", GetProtocolDraft422>>;
-    <Config extends OperationConfig | undefined = undefined>(projectId: string, options: { readonly config?: Config | undefined } | undefined): Effect.Effect<WithOptionalResponse<GetProtocolDraft200, Config | undefined>, HttpClientError.HttpClientError | SchemaError | KittumApiError<"GetProtocolDraft422", GetProtocolDraft422>>;
+    <Config extends OperationConfig | undefined = undefined>(projectId: string, options: { readonly params: typeof GetProtocolDraftParams.Encoded; readonly config: Config }): Effect.Effect<WithOptionalResponse<GetProtocolDraft200, Config>, HttpClientError.HttpClientError | SchemaError | KittumApiError<"GetProtocolDraft422", GetProtocolDraft422>>;
+    <Config extends OperationConfig | undefined = undefined>(projectId: string, options: { readonly params: typeof GetProtocolDraftParams.Encoded; readonly config?: Config | undefined }): Effect.Effect<WithOptionalResponse<GetProtocolDraft200, Config | undefined>, HttpClientError.HttpClientError | SchemaError | KittumApiError<"GetProtocolDraft422", GetProtocolDraft422>>;
   }
   /**
 * Save Protocol Draft
 */
 readonly "saveProtocolDraft": {
-    <Config extends OperationConfig | undefined = undefined>(projectId: string, options: { readonly payload: typeof SaveProtocolDraftRequestJson.Encoded; readonly config: Config }): Effect.Effect<WithOptionalResponse<SaveProtocolDraft200, Config>, HttpClientError.HttpClientError | SchemaError | KittumApiError<"SaveProtocolDraft422", SaveProtocolDraft422>>;
-    <Config extends OperationConfig | undefined = undefined>(projectId: string, options: { readonly payload: typeof SaveProtocolDraftRequestJson.Encoded; readonly config?: Config | undefined }): Effect.Effect<WithOptionalResponse<SaveProtocolDraft200, Config | undefined>, HttpClientError.HttpClientError | SchemaError | KittumApiError<"SaveProtocolDraft422", SaveProtocolDraft422>>;
+    <Config extends OperationConfig | undefined = undefined>(projectId: string, options: { readonly params: typeof SaveProtocolDraftParams.Encoded; readonly payload: typeof SaveProtocolDraftRequestJson.Encoded; readonly config: Config }): Effect.Effect<WithOptionalResponse<SaveProtocolDraft200, Config>, HttpClientError.HttpClientError | SchemaError | KittumApiError<"SaveProtocolDraft422", SaveProtocolDraft422>>;
+    <Config extends OperationConfig | undefined = undefined>(projectId: string, options: { readonly params: typeof SaveProtocolDraftParams.Encoded; readonly payload: typeof SaveProtocolDraftRequestJson.Encoded; readonly config?: Config | undefined }): Effect.Effect<WithOptionalResponse<SaveProtocolDraft200, Config | undefined>, HttpClientError.HttpClientError | SchemaError | KittumApiError<"SaveProtocolDraft422", SaveProtocolDraft422>>;
   }
   /**
 * Open the project's draft, or return the one already open, unchanged. Without a source
 * it starts from the published version; 422 if none is published.
 */
 readonly "startProtocolDraft": {
-    <Config extends OperationConfig | undefined = undefined>(projectId: string, options: { readonly payload: typeof StartProtocolDraftRequestJson.Encoded; readonly config: Config }): Effect.Effect<WithOptionalResponse<StartProtocolDraft200, Config>, HttpClientError.HttpClientError | SchemaError | KittumApiError<"StartProtocolDraft422", StartProtocolDraft422>>;
-    <Config extends OperationConfig | undefined = undefined>(projectId: string, options: { readonly payload: typeof StartProtocolDraftRequestJson.Encoded; readonly config?: Config | undefined }): Effect.Effect<WithOptionalResponse<StartProtocolDraft200, Config | undefined>, HttpClientError.HttpClientError | SchemaError | KittumApiError<"StartProtocolDraft422", StartProtocolDraft422>>;
+    <Config extends OperationConfig | undefined = undefined>(projectId: string, options: { readonly params: typeof StartProtocolDraftParams.Encoded; readonly payload: typeof StartProtocolDraftRequestJson.Encoded; readonly config: Config }): Effect.Effect<WithOptionalResponse<StartProtocolDraft200, Config>, HttpClientError.HttpClientError | SchemaError | KittumApiError<"StartProtocolDraft422", StartProtocolDraft422>>;
+    <Config extends OperationConfig | undefined = undefined>(projectId: string, options: { readonly params: typeof StartProtocolDraftParams.Encoded; readonly payload: typeof StartProtocolDraftRequestJson.Encoded; readonly config?: Config | undefined }): Effect.Effect<WithOptionalResponse<StartProtocolDraft200, Config | undefined>, HttpClientError.HttpClientError | SchemaError | KittumApiError<"StartProtocolDraft422", StartProtocolDraft422>>;
   }
   /**
 * Discard Protocol Draft
@@ -3329,11 +3346,12 @@ readonly "downloadReportArtifact": {
 */
 readonly "downloadReportArtifactStream": (projectId: string, sha256: string, options: { readonly params: typeof DownloadReportArtifactParams.Encoded }) => Stream.Stream<Uint8Array, HttpClientError.HttpClientError>
   /**
-* Seal the handover bundle with every report, at the cutoff or the ledger head.
+* Seal the handover bundle with every report, at the cutoff or the ledger head. A file the
+* seal scan refuses is a 409 that names it, says what it is and why, and how to go on.
 */
 readonly "sealReportBundle": {
-    <Config extends OperationConfig | undefined = undefined>(projectId: string, options: { readonly payload: typeof SealReportBundleRequestJson.Encoded; readonly config: Config }): Effect.Effect<WithOptionalResponse<SealReportBundle200, Config>, HttpClientError.HttpClientError | SchemaError | KittumApiError<"SealReportBundle422", SealReportBundle422>>;
-    <Config extends OperationConfig | undefined = undefined>(projectId: string, options: { readonly payload: typeof SealReportBundleRequestJson.Encoded; readonly config?: Config | undefined }): Effect.Effect<WithOptionalResponse<SealReportBundle200, Config | undefined>, HttpClientError.HttpClientError | SchemaError | KittumApiError<"SealReportBundle422", SealReportBundle422>>;
+    <Config extends OperationConfig | undefined = undefined>(projectId: string, options: { readonly payload: typeof SealReportBundleRequestJson.Encoded; readonly config: Config }): Effect.Effect<WithOptionalResponse<SealReportBundle200, Config>, HttpClientError.HttpClientError | SchemaError | KittumApiError<"SealReportBundle409", SealReportBundle409> | KittumApiError<"SealReportBundle422", SealReportBundle422>>;
+    <Config extends OperationConfig | undefined = undefined>(projectId: string, options: { readonly payload: typeof SealReportBundleRequestJson.Encoded; readonly config?: Config | undefined }): Effect.Effect<WithOptionalResponse<SealReportBundle200, Config | undefined>, HttpClientError.HttpClientError | SchemaError | KittumApiError<"SealReportBundle409", SealReportBundle409> | KittumApiError<"SealReportBundle422", SealReportBundle422>>;
   }
   /**
 * The targets every project can render, and the bundle, which is sealed instead.

@@ -18,12 +18,14 @@ import type {
   RenderedReport,
   RunListing,
   SealedBundle,
+  SealRefusal,
 } from "../../data/schema.ts";
 import { run, WorkbenchError } from "../../data/workbench.ts";
 import { formatDateTime } from "../../lib/format.ts";
 import { revealLabel } from "../../lib/labels.ts";
 import { Button } from "../../ui/Button.tsx";
 import { EmptyState } from "../../ui/Empty.tsx";
+import { Field, TextInput } from "../../ui/Form.tsx";
 import { useKeys } from "../../ui/keys.ts";
 import { Page } from "../../ui/Page.tsx";
 import { JUDGEMENTS, Status, VERDICTS, WAITS } from "../../ui/Status.tsx";
@@ -199,6 +201,9 @@ export function ReportsScreen() {
     files: ReadonlyArray<Download>;
   } | null>(null);
   const [bundle, setBundle] = useState<SealedBundle | null>(null);
+  // The seal scan's last refusal, and the artifacts the lead chose to leave out, with reasons.
+  const [refusal, setRefusal] = useState<SealRefusal | null>(null);
+  const [withheld, setWithheld] = useState<Readonly<Record<string, string>>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [shown, setShown] = useState<{ id: string; n: number } | null>(null);
@@ -415,9 +420,13 @@ export function ReportsScreen() {
       },
     );
 
-  const seal = () =>
+  const seal = (withhold: Readonly<Record<string, string>> = withheld) =>
     act("Sealing the handover bundle", "Kittum could not seal the bundle.", async () => {
-      setBundle(await run(workbench.sealBundle(caller)));
+      const outcome = await run(workbench.sealBundle({ ...caller, withhold }));
+      setWithheld(withhold);
+      if (outcome.refused) return setRefusal(outcome.refused);
+      setRefusal(null);
+      setBundle(outcome.sealed);
       show("report-bundle");
     });
 
@@ -453,7 +462,7 @@ export function ReportsScreen() {
       a: generateDisclosure,
       e: blocked.extraction ? null : generateExtracted,
       b: blocked.rob ? null : generateRob,
-      s: blocked.bundle ? null : seal,
+      s: blocked.bundle ? null : () => seal(),
     }[event.key];
     if (!action) return false;
     void action();
@@ -701,11 +710,19 @@ export function ReportsScreen() {
               keys={["s"]}
               disabled={!!busy || !!blocked.bundle}
               title={blocked.bundle ?? undefined}
-              onClick={seal}
+              onClick={() => void seal()}
             >
               {open.length ? "Seal a draft bundle" : "Seal the bundle"}
             </Button>
           </div>
+          {refusal ? (
+            <SealRefused
+              refusal={refusal}
+              leftOut={Object.keys(withheld).length}
+              busy={!!busy}
+              onSealWithout={(artifact, reason) => void seal({ ...withheld, [artifact]: reason })}
+            />
+          ) : null}
         </section>
       </div>
 
@@ -1467,6 +1484,63 @@ function RiskOfBiasSection({
         </>
       )}
     </section>
+  );
+}
+
+/** Why the seal scan refused the bundle, from the server's words, and the way on: an artifact
+ * may be left out with a reason, and the bundle then lists it by hash. */
+export function SealRefused({
+  refusal,
+  leftOut,
+  busy,
+  onSealWithout,
+}: {
+  refusal: SealRefusal;
+  /** How many files the lead already left out. */
+  leftOut: number;
+  busy: boolean;
+  onSealWithout: (artifact: string, reason: string) => void;
+}) {
+  const [reason, setReason] = useState("");
+  const { artifact } = refusal;
+  return (
+    <div
+      role="alert"
+      data-testid="seal-refused"
+      className="basis-full border-l-2 border-exclude pl-3 text-sm"
+    >
+      <p className="max-w-[90ch]">{refusal.message}</p>
+      {leftOut ? (
+        <p className="mt-1 text-ink-2">
+          {leftOut === 1 ? "One file is" : `${leftOut} files are`} already left out of this seal.
+        </p>
+      ) : null}
+      {artifact ? (
+        <form
+          className="mt-3 flex flex-wrap items-end gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (reason.trim()) onSealWithout(artifact, reason.trim());
+          }}
+        >
+          <div className="w-[36rem] max-w-full">
+            <Field
+              label="Why the file stays out"
+              hint="The bundle lists it by hash with this reason."
+            >
+              <TextInput
+                value={reason}
+                data-testid="seal-withhold-reason"
+                onChange={(event) => setReason(event.target.value)}
+              />
+            </Field>
+          </div>
+          <Button type="submit" disabled={busy || !reason.trim()}>
+            Seal without this file
+          </Button>
+        </form>
+      ) : null}
+    </div>
   );
 }
 

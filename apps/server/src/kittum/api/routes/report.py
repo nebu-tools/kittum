@@ -18,10 +18,10 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, Header, HTTPException, Path, Response
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from kittum.api import AppContext, Context  # noqa: TC001 - FastAPI resolves it at runtime
-from kittum.app import credentials
+from kittum.app import SealRefusal, credentials, explain_seal_refusal
 from kittum.core import Id, NotFoundError, Record, new_id
 from kittum.ledger import LedgerIntegrityError, SealRefused, SigningKey
 from kittum.protocol import Stage
@@ -91,6 +91,26 @@ class SealRequest(Record):
     cutoff_seq: int | None = None
     withhold_sources: dict[str, str] = Field(default_factory=dict)
     """Search source -> reason: its raw files are listed by hash, not shipped."""
+    withhold_artifacts: dict[str, str] = Field(default_factory=dict)
+    """Artifact hash -> reason: the artifact is listed by hash, not shipped. For a file the seal
+    scan refused (`SealRefusal.artifact`)."""
+
+    @field_validator("withhold_sources", "withhold_artifacts")
+    @classmethod
+    def _non_empty_reasons(cls, value: dict[str, str]) -> dict[str, str]:
+        cleaned: dict[str, str] = {}
+        for key, reason in value.items():
+            trimmed = reason.strip()
+            if not trimmed:
+                raise ValueError(f"withholding reason for {key!r} must not be empty")
+            cleaned[key] = trimmed
+        return cleaned
+
+
+class SealConflict(Record):
+    """Why the bundle was not sealed: the seal scan's refusal, or a broken chain as text."""
+
+    detail: SealRefusal | str
 
 
 class SealedBundle(Record):
@@ -286,9 +306,10 @@ def import_decisions(
         )
 
 
-@router.post("/bundle", operation_id="sealReportBundle")
+@router.post("/bundle", operation_id="sealReportBundle", responses={409: {"model": SealConflict}})
 def seal(project_id: Id, body: SealRequest, ctx: Context) -> SealedBundle:
-    """Seal the handover bundle with every report, at the cutoff or the ledger head."""
+    """Seal the handover bundle with every report, at the cutoff or the ledger head. A file the
+    seal scan refuses is a 409 that names it, says what it is and why, and how to go on."""
     ledger = _ledger(ctx)
     key_path = ctx.settings.checkpoint_key_path
     if key_path is None:
@@ -307,12 +328,19 @@ def seal(project_id: Id, body: SealRequest, ctx: Context) -> SealedBundle:
                 signer=signer,
                 actor_id=body.actor_id,
                 cutoff_seq=cutoff,
-                rights=RightsProfile(id="request", withhold_sources=body.withhold_sources),
+                rights=RightsProfile(
+                    id="request",
+                    withhold_sources=body.withhold_sources,
+                    withhold_artifacts=body.withhold_artifacts,
+                ),
                 ledger=ledger,
                 clock=ctx.clock,
                 private=credentials(ctx.settings).private,
             )
-        except (LedgerIntegrityError, SealRefused) as e:
+        except SealRefused as e:
+            detail = explain_seal_refusal(tx, project_id, e, ledger=ledger).model_dump()
+            raise HTTPException(status_code=409, detail=detail) from e
+        except LedgerIntegrityError as e:
             raise HTTPException(status_code=409, detail=str(e)) from e
     return SealedBundle(
         path=str(bundle.path),

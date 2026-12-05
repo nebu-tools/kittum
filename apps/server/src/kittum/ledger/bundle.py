@@ -126,6 +126,10 @@ class BundleWriter:
         """
         if not _HASH.match(sha256):
             raise ValueError(f"{sha256!r} is not a SHA-256 hex digest")
+        if withheld_reason is not None:
+            withheld_reason = withheld_reason.strip()
+            if not withheld_reason:
+                raise ValueError("withheld_reason must not be empty")
         if withheld_reason is None and not self._store.exists(sha256):
             raise ValueError(f"artifact {sha256} is not in the store")
         known = self.artifacts.get(sha256)
@@ -373,6 +377,11 @@ def seal(
         shutil.rmtree(out_dir)
         raise refused
 
+    withheld_artifacts = {
+        sha256: reason
+        for sha256, (_, reason, _) in sorted(writer.artifacts.items())
+        if reason is not None
+    }
     ledger.append(
         tx,
         EventDraft(
@@ -384,6 +393,7 @@ def seal(
                 "cutoff_seq": cutoff_seq,
                 "checkpoint_id": str(checkpoint.id),
                 "manifest_hash": manifest_hash,
+                "withheld_artifacts": withheld_artifacts,
             },
         ),
     )

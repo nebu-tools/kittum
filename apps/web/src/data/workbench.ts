@@ -83,7 +83,7 @@ import type {
   RunListing,
   ScopeStatus,
   ScreeningTable,
-  SealedBundle,
+  SealOutcome,
   SearchExecution,
   SearchPlan,
   Sentinel,
@@ -156,25 +156,19 @@ export interface Workbench {
   // The project's one open draft: the text every lead edits until one publishes it. Each save
   // names the revision it was written on; a stale one fails with reason "conflict". A draft is
   // not a record of the review: the ledger and the sealed bundle hold only what is published.
+  // Every member reads it; only a lead starts, saves, discards, or publishes it ("forbidden").
 
   /** The open draft, or null when none is open. */
-  readonly openDraft: (projectId: string) => Call<ProtocolDraft | null>;
+  readonly openDraft: (caller: Caller) => Call<ProtocolDraft | null>;
   /** Opens the draft with `source`, or the published version without one, or returns the draft
    * already open, unchanged. */
-  readonly startDraft: (request: {
-    readonly projectId: string;
-    readonly source: string | null;
-    readonly baseRevisionId: string | null;
-  }) => Call<ProtocolDraft>;
-  readonly saveDraft: (request: {
-    readonly projectId: string;
-    readonly revision: number;
-    readonly source: string;
-  }) => Call<ProtocolDraft>;
-  readonly discardDraft: (request: {
-    readonly projectId: string;
-    readonly revision: number;
-  }) => Call<void>;
+  readonly startDraft: (
+    request: Caller & { readonly source: string | null; readonly baseRevisionId: string | null },
+  ) => Call<ProtocolDraft>;
+  readonly saveDraft: (
+    request: Caller & { readonly revision: number; readonly source: string },
+  ) => Call<ProtocolDraft>;
+  readonly discardDraft: (request: Caller & { readonly revision: number }) => Call<void>;
   /** Publishes the draft at `revision` with the caller's approval, under the label Kittum
    * assigns, and closes it. */
   readonly publishDraft: (
@@ -516,7 +510,11 @@ export interface Workbench {
     },
   ) => Call<RenderedReport>;
   readonly reportFile: (request: Caller & { readonly sha256: string }) => Call<Uint8Array>;
-  readonly sealBundle: (caller: Caller) => Call<SealedBundle>;
+  /** Seals the bundle, leaving out the artifacts in `withhold` (hash to reason). A file the seal
+   * scan refuses comes back as `refused`, not as a failure. */
+  readonly sealBundle: (
+    request: Caller & { readonly withhold: Readonly<Record<string, string>> },
+  ) => Call<SealOutcome>;
 
   // The audit trail, the methods lead's alone: the ledger holds every reviewer's decisions.
 

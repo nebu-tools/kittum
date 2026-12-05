@@ -69,8 +69,11 @@ def test_a_recording_is_keyed_by_the_public_request_and_holds_no_private_value(
     tmp_path: Path,
 ) -> None:
     directory = tmp_path / "sources"
-    echo = json.dumps({"message": "ok", "asked_by": ALICE, "key": "ncbi-key-1234"}).encode()
-    ok = response(200, echo, (("Content-Type", "application/json"), ("X-Echo", SECRET)))
+    # A source echoes the address in capitals and a key in upper case.
+    echo = json.dumps(
+        {"message": "ok", "asked_by": ALICE, "from": ALICE.upper(), "key": "NCBI-KEY-1234"}
+    ).encode()
+    ok = response(200, echo, (("Content-Type", "application/json"), ("X-Echo", SECRET.upper())))
     live = Sources(
         {
             "https://api.crossref.org/works/10.1000%2Fx": [ok],
@@ -103,6 +106,17 @@ def test_a_recording_is_keyed_by_the_public_request_and_holds_no_private_value(
         HttpRequest(url=f"https://api.crossref.org/works/10.1000%2Fx?query.author={quote(ALICE)}"),
         "configured private value",
     )
+    refused(
+        HttpRequest(url=f"https://api.crossref.org/works/10.1000%2Fx?query.author={ALICE.upper()}"),
+        "configured private value",
+    )
+    refused(
+        HttpRequest(
+            url="https://api.crossref.org/works/10.1000%2Fx",
+            params=(("token", SECRET.upper()),),
+        ),
+        "configured private value",
+    )
     assert live.sent == []  # nothing refused was sent
 
     # The gateway attaches the values for the send; the key is the request without them.
@@ -120,7 +134,8 @@ def test_a_recording_is_keyed_by_the_public_request_and_holds_no_private_value(
     )
     for request in (crossref, ncbi, search):
         answered = recording.send(request)
-        assert ALICE.encode() not in answered.body and SECRET not in str(answered.headers)
+        assert b"alice" not in answered.body.lower()
+        assert SECRET not in str(answered.headers).lower()
     assert ("mailto", ALICE) in live.sent[0].on_the_wire().params
     assert {("email", ALICE), ("api_key", "ncbi-key-1234")} <= set(
         live.sent[1].on_the_wire().params

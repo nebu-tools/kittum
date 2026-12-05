@@ -1,6 +1,7 @@
 """Parsing real trial PDFs into layers, and anchoring quotes and table cells in them."""
 
 import re
+from typing import TYPE_CHECKING
 
 import psycopg
 import pymupdf
@@ -21,6 +22,9 @@ from kittum.documents import (
 from kittum.documents.testing import TextParser
 from kittum.storage import MemoryStore
 from tests.documents.conftest import LESOTHO, VITAMIN_C, CachedParser, squash, text_under
+
+if TYPE_CHECKING:
+    from kittum.db import Database
 
 GUTTER = 297.6  # the middle of the BMC two-column page, in points
 
@@ -172,35 +176,38 @@ def test_ocr_gives_the_scanned_page_a_text_layer(pg):
 
 
 def test_derive_is_idempotent_per_recipe_and_layers_are_immutable(
-    pg, pymupdf_parser, pdfium_parser
+    empty_database: Database, pymupdf_parser, pdfium_parser
 ):
-    artifacts = MemoryStore()
-    pdf = LESOTHO.read_bytes()
-    document = ingest(pg, artifacts, pdf)
-    assert ingest(pg, artifacts, pdf).id == document.id
-    assert document.page_count == 13
+    """On a database of its own: the shared one may hold this PDF's layers already, from the
+    demo or an end-to-end run, and then the parser would never run here."""
+    with empty_database.transaction() as pg:
+        artifacts = MemoryStore()
+        pdf = LESOTHO.read_bytes()
+        document = ingest(pg, artifacts, pdf)
+        assert ingest(pg, artifacts, pdf).id == document.id
+        assert document.page_count == 13
 
-    counting = CachedParser(pymupdf_parser.inner)
-    first = derive(pg, document, counting, artifacts=artifacts)
-    again = derive(pg, document, counting, artifacts=artifacts)
-    assert counting.calls == 1
-    assert again.id == first.id and again.output_hash == first.output_hash
-    assert artifacts.exists(first.output_hash)
+        counting = CachedParser(pymupdf_parser.inner)
+        first = derive(pg, document, counting, artifacts=artifacts)
+        again = derive(pg, document, counting, artifacts=artifacts)
+        assert counting.calls == 1
+        assert again.id == first.id and again.output_hash == first.output_hash
+        assert artifacts.exists(first.output_hash)
 
-    # Another process's store that lacks the layer gets its exact bytes back, from the parsed
-    # layer this process still holds: a store must never be left behind its database.
-    elsewhere = MemoryStore()
-    elsewhere.put(pdf)
-    restored = derive(pg, document, counting, artifacts=elsewhere)
-    assert restored.output_hash == first.output_hash
-    assert elsewhere.get(first.output_hash) == artifacts.get(first.output_hash)
-    assert counting.calls == 1
+        # Another process's store that lacks the layer gets its exact bytes back, from the
+        # parsed layer this process still holds: a store must never be left behind its database.
+        elsewhere = MemoryStore()
+        elsewhere.put(pdf)
+        restored = derive(pg, document, counting, artifacts=elsewhere)
+        assert restored.output_hash == first.output_hash
+        assert elsewhere.get(first.output_hash) == artifacts.get(first.output_hash)
+        assert counting.calls == 1
 
-    other = derive(pg, document, pdfium_parser, artifacts=artifacts)
-    assert other.id != first.id and other.recipe.engine == "pypdfium2"
+        other = derive(pg, document, pdfium_parser, artifacts=artifacts)
+        assert other.id != first.id and other.recipe.engine == "pypdfium2"
 
-    with pytest.raises(psycopg.errors.RaiseException, match="immutable"), pg.transaction():
-        pg.execute("update layer set text_hash = %s where id = %s", ("0" * 64, first.id))
+        with pytest.raises(psycopg.errors.RaiseException, match="immutable"), pg.transaction():
+            pg.execute("update layer set text_hash = %s where id = %s", ("0" * 64, first.id))
 
 
 def test_the_layer_cache_never_grows_past_its_limit(pg):

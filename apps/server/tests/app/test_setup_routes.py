@@ -134,7 +134,7 @@ def test_a_lead_sets_up_a_review_from_files_over_http(pg: Tx) -> None:
     # writes nothing: not the person, the protocol version, the search, or the corpus.
     sam = people["Sam"]
     draft_url = f"/api/projects/{pid}/protocol-draft"
-    draft = ok(client.post(draft_url, json={"source": json.dumps(edited)}))
+    draft = ok(client.post(draft_url, json={"source": json.dumps(edited)}, headers=as_lead))
     revision = {"revision_id": str(new_id()), "actor_id": sam}
     two = [str(new_id()), str(new_id())]
     stage = {"scope_id": "nrt-vs-control", "stage": "title_abstract"}
@@ -157,7 +157,7 @@ def test_a_lead_sets_up_a_review_from_files_over_http(pg: Tx) -> None:
     after = ok(client.get(f"/api/projects/{pid}"))
     assert [m["display_name"] for m in after["members"]] == ["Morgan Lee", *roles]
     assert after["protocol"]["content_hash"] == first["version"]["content_hash"]
-    assert ok(client.get(draft_url)) == draft
+    assert ok(client.get(draft_url, headers=as_sam)) == draft  # Sam may read it
     assert len(ok(client.get(f"/api/projects/{pid}/search/executions", headers=as_lead))) == 3
 
     # No upload queue before the corpus; then every report, and none for a reviewer.

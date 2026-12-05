@@ -167,6 +167,7 @@ def api(tmp_path: Path) -> Iterator[tuple[TestClient, dict[str, Any]]]:
         ledger=PostgresLedger(),
     )
     with TestClient(create_app(context)) as client:
+        client.headers["X-Kittum-Reviewer"] = str(approver)  # the lead, unless a test says
         yield client, {"project": project, "approver": approver, "system": system, "url": url}
     context.db.close()
 
@@ -198,7 +199,7 @@ def test_api_writes_a_draft_and_publishes_it(api: tuple[TestClient, dict[str, An
 
     publish = f"{draft_url}/publish"
     denied = client.post(publish, json={"revision": 2, "approved_by": str(ids["system"])})
-    assert denied.status_code == 403  # not the project's lead
+    assert denied.status_code == 404  # not on the project at all
     behind = client.post(publish, json={"revision": 1, "approved_by": str(ids["approver"])})
     assert behind.status_code == 409
     assert behind.json()["detail"]["draft"] == saved
@@ -249,6 +250,78 @@ def test_api_writes_a_draft_and_publishes_it(api: tuple[TestClient, dict[str, An
     assert discarded.status_code == 204
     assert client.get(draft_url).status_code == 404
     assert client.delete(draft_url, params={"revision": 1}).status_code == 409
+
+
+@pytest.mark.postgres
+def test_only_the_lead_edits_the_draft_every_member_reads_it_and_others_see_no_project(
+    api: tuple[TestClient, dict[str, Any]],
+) -> None:
+    """Each role and someone from another project, against each draft request. A refused
+    request changes nothing; to an outsider the project does not exist."""
+    client, ids = api
+    pid, lead = str(ids["project"]), str(ids["approver"])
+    draft_url = f"/api/projects/{pid}/protocol-draft"
+    people = {"lead": lead}
+    for role in ("reviewer", "auditor", "adjudicator"):
+        body = {"display_name": role.title(), "roles": [role], "added_by": lead}
+        added = client.post(f"/api/projects/{pid}/members", json=body)
+        assert added.status_code == 201, added.text
+        people[role] = added.json()["actor_id"]
+    elsewhere = client.post("/api/projects", json={"name": "Other", "lead_name": "Ola Berg"})
+    outsider = elsewhere.json()["members"][0]["actor_id"]
+    members = ("reviewer", "auditor", "adjudicator")
+    unseen = {"detail": f"project {pid} not found"}
+    other_id = str(new_id())
+    assert client.get(f"/api/projects/{other_id}").json() == {
+        "detail": f"project {other_id} not found"
+    }  # the answer for a project there is none of
+
+    def as_(who: str) -> dict[str, str]:
+        return {"X-Kittum-Reviewer": who}
+
+    def start(who: str) -> Any:
+        return client.post(draft_url, json={"source": "title: one"}, headers=as_(who))
+
+    def read(who: str) -> Any:
+        return client.get(draft_url, headers=as_(who))
+
+    def save(who: str, revision: int) -> Any:
+        body = {"revision": revision, "source": "title: mine"}
+        return client.put(draft_url, json=body, headers=as_(who))
+
+    def discard(who: str, revision: int) -> Any:
+        return client.delete(draft_url, params={"revision": revision}, headers=as_(who))
+
+    def publish(who: str, revision: int) -> Any:
+        return client.post(f"{draft_url}/publish", json={"revision": revision, "approved_by": who})
+
+    # Before a draft is open: only the lead may open one; a member is told there is none.
+    for role in members:
+        refused = start(people[role])
+        assert refused.status_code == 403, (role, refused.text)
+        assert "only the project's methods lead may edit the protocol" in refused.json()["detail"]
+        assert read(people[role]).status_code == 404
+        assert read(people[role]).json() == {"detail": "no draft is open"}
+    assert (start(outsider).status_code, start(outsider).json()) == (404, unseen)
+    assert (read(outsider).status_code, read(outsider).json()) == (404, unseen)
+
+    opened = start(lead)
+    assert opened.status_code == 200, opened.text
+    draft = opened.json()
+    for role in members:
+        who = people[role]
+        assert read(who).json() == draft, role
+        for refused in (save(who, 1), discard(who, 1), publish(who, 1), start(who)):
+            assert refused.status_code == 403, (role, refused.request.method, refused.text)
+    for refused in (read(outsider), save(outsider, 1), discard(outsider, 1), publish(outsider, 1)):
+        assert (refused.status_code, refused.json()) == (404, unseen), refused.request.method
+    assert read(lead).json() == draft  # nothing that was refused changed it
+
+    saved = save(lead, 1)
+    assert saved.status_code == 200 and saved.json()["revision"] == 2
+    assert all(read(people[r]).json() == saved.json() for r in members)
+    assert discard(lead, 2).status_code == 204
+    assert read(lead).status_code == 404
 
 
 @pytest.mark.postgres
