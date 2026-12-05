@@ -109,7 +109,7 @@ def test_row_spanning_header_cells_and_two_tables_on_a_page(pg, pymupdf_parser):
     cells = {(c.row, c.col): c for c in layer.cells if c.table_id == table5.id}
     parameter = cells[0, 0]
     assert squash(layer.text[parameter.start : parameter.end]) == "Parameter"
-    assert parameter.row_span == 2 and parameter.header
+    assert parameter.row_span == 2 and parameter.role == "header"
 
     (span,) = find_quote("1.228 (1.067, 1.388)", layer.text)  # SMD, urinary vitamin C, postbiopsy
     (ref,) = make_anchor(layer, span).cells

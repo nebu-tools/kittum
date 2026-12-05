@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.14"
 resolution-markers = [
     "sys_platform == 'win32'",
@@ -910,19 +910,23 @@ wheels = [
 ]
 
 [[package]]
-name = "janus-server"
-version = "0.0.1"
-source = { git = "https://github.com/nebu-tools/janus?subdirectory=apps%2Fserver&rev=3cc4b0a2fa6757f6a1d9a7c0b20c9f01e0966a1e#3cc4b0a2fa6757f6a1d9a7c0b20c9f01e0966a1e" }
+name = "janus-pdf"
+version = "0.1.0.dev0"
+source = { git = "https://github.com/nebu-tools/janus?subdirectory=packages%2Fjanus&rev=bf3ff99850eecee56e03dd0d2986019407fc8f12#bf3ff99850eecee56e03dd0d2986019407fc8f12" }
 dependencies = [
-    { name = "fastapi" },
-    { name = "jsonschema" },
-    { name = "openpyxl" },
     { name = "pydantic" },
     { name = "pymupdf" },
-    { name = "python-dotenv" },
-    { name = "python-multipart" },
+    { name = "pypdfium2" },
+    { name = "pyyaml" },
     { name = "rapidfuzz" },
-    { name = "uvicorn", extra = ["standard"] },
+]
+
+[package.optional-dependencies]
+docling = [
+    { name = "docling" },
+]
+triage = [
+    { name = "pdf-inspector" },
 ]
 
 [[package]]
@@ -1044,15 +1048,13 @@ dependencies = [
     { name = "cryptography" },
     { name = "fastapi" },
     { name = "httpx2", extra = ["http2"] },
-    { name = "janus-server" },
+    { name = "janus-pdf", extra = ["triage"] },
     { name = "openpyxl" },
-    { name = "pdf-inspector" },
     { name = "psycopg", extra = ["binary"] },
     { name = "psycopg-pool" },
     { name = "pydantic" },
     { name = "pydantic-ai-slim", extra = ["openai"] },
     { name = "pymupdf" },
-    { name = "pypdfium2" },
     { name = "pyrate-limiter" },
     { name = "pyyaml" },
     { name = "rapidfuzz" },
@@ -1065,7 +1067,7 @@ dependencies = [
 
 [package.optional-dependencies]
 docling = [
-    { name = "docling" },
+    { name = "janus-pdf", extra = ["docling"] },
 ]
 
 [package.dev-dependencies]
@@ -1079,18 +1081,16 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "cryptography", specifier = ">=50.0.2" },
-    { name = "docling", marker = "extra == 'docling'", specifier = ">=2.143.1" },
     { name = "fastapi", specifier = ">=0.162.0" },
     { name = "httpx2", extras = ["http2"], specifier = ">=2.16.0" },
-    { name = "janus-server", git = "https://github.com/nebu-tools/janus?subdirectory=apps%2Fserver&rev=3cc4b0a2fa6757f6a1d9a7c0b20c9f01e0966a1e" },
+    { name = "janus-pdf", extras = ["docling"], marker = "extra == 'docling'", git = "https://github.com/nebu-tools/janus?subdirectory=packages%2Fjanus&rev=bf3ff99850eecee56e03dd0d2986019407fc8f12" },
+    { name = "janus-pdf", extras = ["triage"], git = "https://github.com/nebu-tools/janus?subdirectory=packages%2Fjanus&rev=bf3ff99850eecee56e03dd0d2986019407fc8f12" },
     { name = "openpyxl", specifier = ">=3.1.5" },
-    { name = "pdf-inspector", specifier = ">=1.25.2" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.6" },
     { name = "psycopg-pool", specifier = ">=3.3.3" },
     { name = "pydantic", specifier = ">=2.14.1" },
     { name = "pydantic-ai-slim", extras = ["openai"], specifier = ">=2.63.0" },
     { name = "pymupdf", specifier = ">=2.0" },
-    { name = "pypdfium2", specifier = ">=5.14.0" },
     { name = "pyrate-limiter", specifier = ">=4.5.1" },
     { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "rapidfuzz", specifier = ">=3.14.6" },
@@ -2233,15 +2233,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/74/26/2fbeedb218a787a5eea551c7532cac4e009f83d689dd2faa0d0353473f86/python_dotenv-1.2.4.tar.gz", hash = "sha256:f0d53e69935a851c0dcc78f3ab7aaccd8cabef0b92382b576b824212902873c0", size = 60824, upload-time = "2026-10-01T05:36:10Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/60/d1/38f3a3405989a89ac18390803e70c6ad7c7760da4f9b83cbeca0c44a0c72/python_dotenv-1.2.4-py3-none-any.whl", hash = "sha256:42269a8a5b3fd54ffa6f3d84b18abed50064717576b4ecf03dc4a55d8aa04fdc", size = 23266, upload-time = "2026-10-01T05:36:08.633Z" },
-]
-
-[[package]]
-name = "python-multipart"
-version = "0.0.32"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/5b/42/55c32bb9b12693c092ad250a0e82edb5b31ddeda6eb772de5f308b3804ad/python_multipart-0.0.32.tar.gz", hash = "sha256:be54b7f3fa167bb83e4fcd936b887b708f4e57fe75911c02aebf53efaf8d938e", size = 46881, upload-time = "2026-06-04T16:18:58.647Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/e1/04/e8135ebd1ad02c56ec633277529b2602ff99ff634be76cdba5744cf554fd/python_multipart-0.0.32-py3-none-any.whl", hash = "sha256:ff6d3f776f16878c894e52e107296ffc890e913c611b1a4ec6c44e2821fe2e23", size = 30042, upload-time = "2026-06-04T16:18:57.319Z" },
 ]
 
 [[package]]

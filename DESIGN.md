@@ -509,13 +509,14 @@ LangChain and LangGraph would add a shallow layer over `judge`.
 
 ### How Janus fits
 
-Kittum uses Janus as a library dependency, not as a service, and does not absorb it. Kittum calls
-`janus.extraction.extract(document, specification)` with a specification generated per endpoint
-schema. Janus's pure extract-and-compare split, typed decimal parsing, locators, and field statuses
-are what Kittum needs.
+Kittum uses `janus-pdf` as a library dependency, not as a service, and does not duplicate its PDF
+layer. `janus_pdf.document` provides the document model, parsers (`PyMuPDFParser`, `PdfiumParser`,
+`DoclingParser`, `OcrMyPdfParser`), triage, anchors, re-anchoring, and page rendering;
+`janus_pdf.extract` and `janus_pdf.values` provide typed value parsing, locators, and field
+statuses.
 
-Janus reads PDFs with PyMuPDF, which is AGPL-3.0. Kittum is AGPL too, so Janus can be used as it
-is. Kittum's own base reader is also PyMuPDF, which means Janus and Kittum see the same text layer.
+Janus reads PDFs with PyMuPDF, which is AGPL-3.0. Kittum is AGPL too, so `janus-pdf` is used
+directly and both share one text layer.
 
 Kittum maps Janus statuses (`extracted`, `missing`, `ambiguous`, `invalid`, `error`) without
 collapsing them. It reuses Janus's UI patterns but not its mutable review storage, which the ledger
@@ -566,7 +567,7 @@ Anchor
 
 Selectors follow the W3C Web Annotation model. Offsets are Unicode code points, half-open, over the
 layer's canonical text. The browser converts its UTF-16 positions explicitly. Pages use zero-based
-physical indexes plus printed labels. Geometry is in unrotated top-left PDF points, as in Janus.
+physical indexes plus printed labels. Geometry is in displayed top-left PDF points, as in Janus.
 Kittum stores polygons or per-line rectangles. One union rectangle over a two-column paragraph would
 highlight unrelated text.
 

@@ -1900,6 +1900,7 @@
       },
       "Box": {
         "additionalProperties": false,
+        "description": "A rectangle on a page as displayed, in points from the crop box's top-left corner.",
         "properties": {
           "page": {
             "title": "Page",
@@ -2083,6 +2084,7 @@
       },
       "CellRef": {
         "additionalProperties": false,
+        "description": "The table cell an anchor touches, by position and column headers.",
         "properties": {
           "col": {
             "title": "Col",
@@ -6218,7 +6220,7 @@
       },
       "PageTriage": {
         "additionalProperties": false,
-        "description": "Whether a page's text layer can be trusted (pdf-inspector plus a PyMuPDF check).",
+        "description": "Whether a page's text layer can be trusted.",
         "properties": {
           "kind": {
             "enum": [
@@ -11695,6 +11697,7 @@
       },
       "TextQuote": {
         "additionalProperties": false,
+        "description": "The quoted text with some text on either side, to find it again in another layer.",
         "properties": {
           "exact": {
             "title": "Exact",
@@ -12731,7 +12734,7 @@
     },
     "/api/documents/{document_id}/pages/{page}/image": {
       "get": {
-        "description": "The page, unrotated, at `scale` pixels per PDF point.",
+        "description": "The page, as displayed, at `scale` pixels per PDF point.",
         "operationId": "renderPage",
         "parameters": [
           {
