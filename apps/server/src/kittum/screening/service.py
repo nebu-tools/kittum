@@ -2575,11 +2575,21 @@ class Screening:
             and viewer_id not in row["screeners"]
             and viewer_id != row["auditor_id"]
         ):
-            # Their pending adjudications, resolved count, and screening progress; nothing of AI.
+            # Their pending adjudications, resolved count, personal outcome split, and screening
+            # progress; nothing of AI.
             protocol = self._protocol(tx, project_id, row["protocol_version_id"])
             screened, remaining, _, metrics = stage_metrics(
                 tx, row, topic_for(protocol, scope_id, row["topic_id"])
             )
+            adj_rows = tx.execute(
+                "select j.outcome, count(*) as n"
+                " from screening_adjudication j"
+                " join screening_conflict c on c.id = j.conflict_id"
+                " where c.stage_id = %s and j.adjudicator_id = %s"
+                " group by j.outcome",
+                (row["id"], viewer_id),
+            ).fetchall()
+            own_outcomes = {r["outcome"]: r["n"] for r in adj_rows} or None
             return ScopeStatus(
                 scope_id=scope_id,
                 stage=stage,
@@ -2588,6 +2598,7 @@ class Screening:
                 remaining=remaining,
                 conflicts=len(_adjudicable(tx, row, viewer_id)),
                 resolved_conflicts=metrics.conflicts_resolved,
+                own_outcomes=own_outcomes,
                 metrics=None,
             )
         if viewer_id in row["screeners"] or viewer_id == row["auditor_id"]:

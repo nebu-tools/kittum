@@ -184,7 +184,7 @@ export function FullTextQueue() {
       >
         You decided {decidedCount} {decidedCount === 1 ? "full text" : "full texts"}.
         {awaitingPdf > 0
-          ? ` ${awaitingPdf} ${awaitingPdf === 1 ? "report is" : "reports are"} still waiting for a PDF and will join your queue once attached.`
+          ? ` ${awaitingPdf} ${awaitingPdf === 1 ? "report is" : "reports are"} still waiting for a PDF.`
           : " A report still waiting for its PDF joins your queue once the PDF is in."}
       </EmptyState>
     );

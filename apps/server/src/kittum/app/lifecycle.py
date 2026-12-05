@@ -619,8 +619,12 @@ def awaiting_pdf(
     screening: Screening,
     *,
     topic_id: str | None = None,
+    viewer_id: Id | None = None,
 ) -> int:
-    """Reports included at title and abstract for this scope that have no full text attached yet."""
+    """Non-registry reports included at title and abstract for this scope that still lack a PDF
+    and are eligible for `viewer_id`'s full-text queue."""
+    from kittum.report.prisma import REGISTRY_ID, REGISTRY_JOURNAL
+
     try:
         outcomes = screening.outcomes(tx, project_id, scope_id, "title_abstract", topic_id=topic_id)
     except NotFoundError:
@@ -628,15 +632,68 @@ def awaiting_pdf(
     included = [ref for ref, outcome in outcomes.items() if outcome == "include"]
     if not included:
         return 0
+
+    # Exclude trial registry entries (no DOI + known registry ID or registry journal), matching
+    # Progress, Retrieval, and the PRISMA flow.
+    revision = latest_revision(tx, project_id)
+    by_ref = {r.item_ref: r for r in corpus_records(tx, project_id)} if revision is not None else {}
+    eligible: list[str] = []
+    for ref in included:
+        rec = by_ref.get(ref)
+        if rec is not None and not rec.facts.doi:
+            has_reg_id = any(REGISTRY_ID.match(rid.strip()) for rid in rec.facts.registry_ids)
+            has_reg_journal = bool(rec.facts.journal and REGISTRY_JOURNAL.search(rec.facts.journal))
+            if has_reg_id or has_reg_journal:
+                continue
+        eligible.append(ref)
+    if not eligible:
+        return 0
+
     attached = {
         r["item_ref"]
         for r in tx.execute(
             "select item_ref from full_text where project_id = %s"
             " and sentinel_outcome is null and item_ref = any(%s)",
-            (project_id, included),
+            (project_id, eligible),
         ).fetchall()
     }
-    return sum(1 for ref in included if ref not in attached)
+    waiting = [ref for ref in eligible if ref not in attached]
+    if not waiting or viewer_id is None:
+        return len(waiting)
+
+    # Scope to the requesting reviewer when a full-text stage exists.
+    ft_stage = tx.execute(
+        "select id, mode, screeners, auditor_id from screening_stage"
+        " where project_id = %s and scope_id = %s and stage = 'full_text'"
+        " and (%s::text is null or topic_id = %s)"
+        " order by opened_at desc limit 1",
+        (project_id, scope_id, topic_id, topic_id),
+    ).fetchone()
+    if ft_stage is None:
+        return len(waiting)
+    is_screener = viewer_id in ft_stage["screeners"] or viewer_id == ft_stage["auditor_id"]
+    if not is_screener:
+        return 0
+    if ft_stage["mode"] == "S":
+        # In pooled screening, exclude reports already claimed/assigned to another reviewer.
+        taken = {
+            r["item_ref"]
+            for r in tx.execute(
+                "select item_ref from screening_assignment"
+                " where stage_id = %s and item_ref = any(%s) and reviewer_id <> %s",
+                (ft_stage["id"], waiting, viewer_id),
+            ).fetchall()
+        }
+        waiting = [ref for ref in waiting if ref not in taken]
+    decided = {
+        r["item_ref"]
+        for r in tx.execute(
+            "select item_ref from screening_assignment"
+            " where stage_id = %s and item_ref = any(%s) and reviewer_id = %s and state = 'decided'",
+            (ft_stage["id"], waiting, viewer_id),
+        ).fetchall()
+    }
+    return sum(1 for ref in waiting if ref not in decided)
 
 
 def full_text_records(

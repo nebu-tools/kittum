@@ -136,11 +136,20 @@ export function ProgressScreen() {
   // A source's database name first ("MEDLINE"), as every other screen names it.
   const given = new Map<string, string>();
   for (const flow of flows ?? [])
-    for (const x of flow.identified_by_source) given.set(x.source, x.name);
+    for (const x of flow.identified_by_source) given.set(x.source.toLowerCase(), x.name);
   for (const topic of protocol?.protocol.topics ?? []) {
-    for (const x of topic.sources) if (!given.has(x.id)) given.set(x.id, x.name);
+    for (const x of topic.sources) {
+      const idKey = x.id.toLowerCase();
+      if (!given.has(idKey)) given.set(idKey, x.name);
+      // Resolve platform keys from corpus records to the protocol's database name (e.g.
+      // "pubmed" -> "MEDLINE") so Progress matches the PRISMA figure even when flow data fails.
+      if (idKey === "medline" && !given.has("pubmed")) given.set("pubmed", x.name);
+      if (idKey === "clinicaltrials_gov" && !given.has("ctgov")) given.set("ctgov", x.name);
+      if (idKey === "europe_pmc" && !given.has("europepmc")) given.set("europepmc", x.name);
+      if (idKey === "europepmc" && !given.has("europe_pmc")) given.set("europe_pmc", x.name);
+    }
   }
-  const sourceName = (id: string) => sourceLabel(id, given.get(id));
+  const sourceName = (id: string) => given.get(id.toLowerCase()) || sourceLabel(id);
   const multiScope = new Set(progress?.stages.map((s) => s.stage.scope_id) ?? []).size > 1;
   const links: Links = { projectId: project.id, audit: lead && workbench.live };
   const stageName = (s: StageProgressView) =>

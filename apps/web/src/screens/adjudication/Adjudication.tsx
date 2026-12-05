@@ -125,6 +125,23 @@ export function AdjudicationQueue() {
       c?.resolved_conflicts ?? c?.metrics?.conflicts_resolved ?? null;
     const showResolved = counts.some((c) => resolvedOf(c) !== null);
     const resolvedTotal = counts.reduce((sum, c) => sum + (resolvedOf(c) ?? 0), 0);
+    const ownTotals = counts.reduce(
+      (acc, c) => {
+        if (!c?.own_outcomes) return acc;
+        for (const [k, v] of Object.entries(c.own_outcomes)) acc[k] = (acc[k] ?? 0) + v;
+        return acc;
+      },
+      {} as Record<string, number>,
+    );
+    const ownTotal = Object.values(ownTotals).reduce((a, b) => a + b, 0);
+    const ownSplit: Array<readonly [string, number]> =
+      ownTotal > 0
+        ? [
+            ...(ownTotals["include"] ? ([["Included by you", ownTotals["include"]]] as const) : []),
+            ...(ownTotals["exclude"] ? ([["Excluded by you", ownTotals["exclude"]]] as const) : []),
+            ...(ownTotals["unclear"] ? ([["Marked unclear", ownTotals["unclear"]]] as const) : []),
+          ]
+        : [];
     return (
       <div className="grid h-full grid-rows-[auto_minmax(0,1fr)]">
         {/* The same strip as the screening queues: where this is. */}
@@ -139,9 +156,9 @@ export function AdjudicationQueue() {
           <EmptyState
             title="No conflicts assigned to you"
             testId="adjudication-empty"
-            figures={
-              showResolved && resolvedTotal > 0
-                ? [
+            figures={[
+              ...(showResolved && resolvedTotal > 0
+                ? ([
                     [
                       "Conflicts resolved",
                       <Link
@@ -156,9 +173,10 @@ export function AdjudicationQueue() {
                         {resolvedTotal} {resolvedTotal === 1 ? "conflict" : "conflicts"} resolved
                       </Link>,
                     ],
-                  ]
-                : []
-            }
+                  ] as const)
+                : []),
+              ...ownSplit,
+            ]}
             actions={exits}
           >
             <p>

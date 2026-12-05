@@ -427,7 +427,14 @@ def status_route(
     with _errors(), ctx.db.transaction() as tx:
         result = screening.status(tx, project_id, reviewer, scope_id, stage, topic_id=topic_id)
         if stage == "full_text":
-            waiting = awaiting_pdf(tx, project_id, scope_id, screening, topic_id=topic_id)
+            waiting = awaiting_pdf(
+                tx,
+                project_id,
+                scope_id,
+                screening,
+                topic_id=topic_id,
+                viewer_id=reviewer if result.view == "reviewer" else None,
+            )
             return result.model_copy(update={"awaiting_pdf": waiting})
         return result
 

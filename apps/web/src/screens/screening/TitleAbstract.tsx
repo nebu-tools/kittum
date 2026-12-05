@@ -219,41 +219,34 @@ export function TitleAbstractQueue() {
         <div
           className={`flex min-h-0 flex-col ${current ? "overflow-hidden rounded-[6px] bg-raised shadow-raised" : ""}`}
         >
-          {/* One pane per record: a new record gets a new pane, which starts at its top.
-              In prompt mode the record header and title stay visible above the prompt drawer. */}
-          <div
-            key={current?.item.assignment_id ?? "none"}
-            className={`overflow-y-auto ${current ? "bg-raised" : "bg-paper"} ${
-              current && working && stage && promptOpen
-                ? "max-h-[30%] flex-none border-b border-rule-strong"
-                : "min-h-0 flex-1"
-            }`}
-            data-testid="record-scroll"
-          >
-            {current ? (
-              <RecordView
-                item={current.item}
-                reveal={current.reveal ?? beforeQuote(current.item, criteria)}
-                others={current.reveal ? [] : otherQuotes(current.item, criteria, labels)}
-                lit={lit}
-                criteria={criteria}
-                labels={labels}
-              />
-            ) : waiting ? (
-              <p className="px-10 py-10 text-ink-2" data-testid="queue-waiting">
-                The AI judge has not read {status?.remaining} of your records yet. Each record
-                appears here once the judge has read it.
-              </p>
-            ) : queue.finished && status !== null ? (
-              // Finished only once the counts say nothing is left, not before they arrive.
-              <Finished stats={queue.stats} status={status} />
-            ) : queue.error ? null : (
-              <p className="px-10 py-10 text-ink-3">Loading the queue.</p>
-            )}
-          </div>
+          {current ? (
+            <RecordView
+              item={current.item}
+              reveal={current.reveal ?? beforeQuote(current.item, criteria)}
+              others={current.reveal ? [] : otherQuotes(current.item, criteria, labels)}
+              lit={lit}
+              criteria={criteria}
+              labels={labels}
+              promptOpen={Boolean(working && stage && promptOpen)}
+            />
+          ) : (
+            <div className="min-h-0 flex-1 overflow-y-auto bg-paper" data-testid="record-scroll">
+              {waiting ? (
+                <p className="px-10 py-10 text-ink-2" data-testid="queue-waiting">
+                  The AI judge has not read {status?.remaining} of your records yet. Each record
+                  appears here once the judge has read it.
+                </p>
+              ) : queue.finished && status !== null ? (
+                // Finished only once the counts say nothing is left, not before they arrive.
+                <Finished stats={queue.stats} status={status} />
+              ) : queue.error ? null : (
+                <p className="px-10 py-10 text-ink-3">Loading the queue.</p>
+              )}
+            </div>
+          )}
           {current && working && stage && promptOpen ? (
             <div
-              className="min-h-0 flex-1 overflow-y-auto bg-sheet px-6 py-4"
+              className="min-h-0 flex-1 overflow-y-auto border-t border-rule-strong bg-sheet px-6 py-4"
               data-testid="prompt-drawer"
             >
               <ShowPrompt
@@ -482,6 +475,7 @@ function RecordView({
   lit,
   criteria,
   labels,
+  promptOpen,
 }: {
   item: QueueItem;
   reveal: Reveal | null;
@@ -490,6 +484,7 @@ function RecordView({
   others: ReturnType<typeof otherQuotes>;
   criteria: ReadonlyArray<Criterion>;
   labels: Record<string, string>;
+  promptOpen: boolean;
 }) {
   const { record } = item;
   const quote = placeQuote(item.title, item.text, reveal?.quote_span);
@@ -542,58 +537,74 @@ function RecordView({
     .join(" · ");
   return (
     <article
-      className="max-w-[880px] px-6 pt-6 pb-10 lg:px-12 lg:pt-8 lg:pb-12"
+      className={`flex flex-col ${promptOpen ? "flex-none" : "min-h-0 flex-1"}`}
       aria-label="Record"
     >
-      <p className="text-xs leading-relaxed text-ink-3" title={metaTitle} data-testid="record-meta">
-        {meta}
-      </p>
-      <h1
-        className="mt-2 max-w-[68ch] text-xl font-semibold tracking-[-0.01em] text-balance"
-        data-testid="record-title"
-      >
-        <Marked
-          text={item.title}
-          highlights={record.title_highlights}
-          quote={quote.title}
-          quoteLabel={mainLabel}
-          quoteId={reveal?.criterion_id}
-          lit={lit}
-          others={tintsIn("title")}
-          describe={describe}
-        />
-      </h1>
-      {sections.length === 0 || item.text === "" ? (
-        <p className="mt-6 text-md text-ink-3">
-          This record has no abstract. Decide on the title, or mark it unclear.
+      {/* Keep the record metadata and title pinned outside the scrolling abstract so scrolling a
+          long abstract or opening the prompt drawer never hides the title. */}
+      <header className="max-w-[880px] flex-none px-6 pt-6 pb-4 lg:px-12 lg:pt-8">
+        <p
+          className="text-xs leading-relaxed text-ink-3"
+          title={metaTitle}
+          data-testid="record-meta"
+        >
+          {meta}
         </p>
-      ) : (
-        <div className="mt-5 grid max-w-[76ch] gap-y-4">
-          {sections.map((section) => (
-            <section key={section.start}>
-              <h2
-                className={`text-xs font-semibold ${section.trailing ? "text-ink-3" : "text-ink-2"}`}
-              >
-                {section.label}
-              </h2>
-              <p className={`mt-0.5 text-md ${section.trailing ? "text-ink-3" : ""}`}>
-                <Marked
-                  text={item.text}
-                  from={at(section.start)}
-                  to={at(section.end)}
-                  highlights={item.highlights}
-                  quote={quote.text}
-                  quoteLabel={mainLabel}
-                  quoteId={reveal?.criterion_id}
-                  lit={lit}
-                  others={tintsIn("text")}
-                  describe={describe}
-                />
-              </p>
-            </section>
-          ))}
+        <h1
+          className="mt-2 max-w-[68ch] text-xl font-semibold tracking-[-0.01em] text-balance"
+          data-testid="record-title"
+        >
+          <Marked
+            text={item.title}
+            highlights={record.title_highlights}
+            quote={quote.title}
+            quoteLabel={mainLabel}
+            quoteId={reveal?.criterion_id}
+            lit={lit}
+            others={tintsIn("title")}
+            describe={describe}
+          />
+        </h1>
+      </header>
+      {!promptOpen ? (
+        <div
+          key={item.assignment_id}
+          className="min-h-0 flex-1 overflow-y-auto px-6 pb-10 lg:px-12 lg:pb-12"
+          data-testid="record-scroll"
+        >
+          {sections.length === 0 || item.text === "" ? (
+            <p className="mt-2 max-w-[880px] text-md text-ink-3">
+              This record has no abstract. Decide on the title, or mark it unclear.
+            </p>
+          ) : (
+            <div className="mt-1 grid max-w-[76ch] gap-y-4">
+              {sections.map((section) => (
+                <section key={section.start}>
+                  <h2
+                    className={`text-xs font-semibold ${section.trailing ? "text-ink-3" : "text-ink-2"}`}
+                  >
+                    {section.label}
+                  </h2>
+                  <p className={`mt-0.5 text-md ${section.trailing ? "text-ink-3" : ""}`}>
+                    <Marked
+                      text={item.text}
+                      from={at(section.start)}
+                      to={at(section.end)}
+                      highlights={item.highlights}
+                      quote={quote.text}
+                      quoteLabel={mainLabel}
+                      quoteId={reveal?.criterion_id}
+                      lit={lit}
+                      others={tintsIn("text")}
+                      describe={describe}
+                    />
+                  </p>
+                </section>
+              ))}
+            </div>
+          )}
         </div>
-      )}
+      ) : null}
     </article>
   );
 }
