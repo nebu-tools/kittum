@@ -426,10 +426,20 @@ describe("the methods lead's table", () => {
     await expect
       .element(page.getByTestId("grid-group").first())
       .toMatchTextContent("People include, the AI excludes");
-    // Two group heading rows precede the data rows in the DOM (disagreements, then the rest).
-    const firstDataRow = page.getByRole("row").nth(3);
+    // Group headings are interleaved before their own records in DOM order, with matching ARIA indices.
+    const grid = page.getByTestId("grid");
+    await expect.element(grid).toHaveAttribute("aria-rowcount", "31");
+    await expect.element(page.getByRole("row").nth(0)).toHaveAttribute("aria-rowindex", "1");
+    await expect
+      .element(page.getByRole("row").nth(1))
+      .toMatchTextContent("People include, the AI excludes");
+    await expect.element(page.getByRole("row").nth(1)).toHaveAttribute("aria-rowindex", "2");
+    const firstDataRow = page.getByRole("row").nth(2);
+    await expect.element(firstDataRow).toHaveAttribute("aria-rowindex", "3");
     await expect.element(firstDataRow).toMatchTextContent("≠ AI excludes");
     await expect.element(firstDataRow).toMatchTextContent("Include");
+    await expect.element(page.getByRole("row").nth(9)).toHaveAttribute("data-testid", "grid-group");
+    await expect.element(page.getByRole("row").nth(9)).toHaveAttribute("aria-rowindex", "10");
     await page.getByRole("button", { name: "People include, the AI excludes (7)" }).click();
     await expect.element(count()).toMatchTextContent("7 of 28 records");
     // Who made them is one click away, under More filters.

@@ -49,3 +49,17 @@ def test_a_registry_summary_is_stored_as_people_read_it_and_quotes_match_it() ->
     quote = "mindfulness training [MT: Headspace] or to usual care [UC]"
     (span,) = find_quote(quote, record.abstract)
     assert record.abstract[span.start : span.end] == quote
+
+
+def test_code_spans_keep_backslashes_literal_while_outside_escapes_unescape() -> None:
+    from kittum.search.ctgov import _plain
+
+    assert _plain(r"`\[literal\]` and \[outside\]") == r"`\[literal\]` and [outside]"
+    assert _plain(r"``code with ` and \[literal\]`` and \*end\*") == (
+        r"``code with ` and \[literal\]`` and *end*"
+    )
+    assert _plain(r"\`\[escaped\]\`") == "`[escaped]`"
+    assert _plain(r"unmatched ` backtick \[still unescaped\]") == (
+        "unmatched ` backtick [still unescaped]"
+    )
+    assert _plain(r"\\`\[literal\]`") == r"\`\[literal\]`"

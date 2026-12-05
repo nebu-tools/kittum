@@ -256,10 +256,16 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
       setNotice("This value is accepted already.");
       return;
     }
+    const focus = () => {
+      if (!isCurrent) {
+        setSelected(review.fields.indexOf(f));
+        setEditing(null);
+      }
+    };
     const fStatus = agreement(f);
     const fEditing = isCurrent ? editing : null;
     if (fStatus === "differ" && !s?.picked && !fEditing) {
-      if (!isCurrent) setSelected(review.fields.indexOf(f));
+      focus();
       setNotice("The paths disagree. Pick one with 1 or 2 after checking both sources.");
       return;
     }
@@ -267,7 +273,7 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
     const fEdited = fEditing?.selection ?? s?.edited ?? null;
     const fSourceBoxes = fEdited?.boxes ?? fSource?.boxes;
     if (!fSourceBoxes) {
-      if (!isCurrent) setSelected(review.fields.indexOf(f));
+      focus();
       setNotice(
         "This value has no source on the page. Select the value on the page and press e to edit it with its span.",
       );
@@ -275,7 +281,7 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
     }
     const failed = fEditing ? [] : failedChecks(p);
     if (failed.length && !override) {
-      if (!isCurrent) setSelected(review.fields.indexOf(f));
+      focus();
       setNotice(
         `A check failed. ${failed.join(" ")} Compare the value with the source. Press o to accept it anyway, or edit it.`,
       );
@@ -286,10 +292,7 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
       (viewed.current.get(fKey) ?? 0) +
       (visible.current?.key === fKey ? clock.now() - visible.current.since : 0);
     if (ms < VIEW_MS) {
-      if (!isCurrent) {
-        setSelected(review.fields.indexOf(f));
-        setEditing(null);
-      }
+      focus();
       setNotice("Look at the highlighted source before accepting.");
       setNudge((n) => n + 1);
       return;

@@ -141,6 +141,36 @@ export function Grid<R>({
 
   const first = Math.max(0, rowAt(Math.floor(scrollTop / ROW)) - OVERSCAN);
   const last = Math.min(rows.length, rowAt(Math.ceil((scrollTop + height) / ROW)) + OVERSCAN);
+  const headAt = useMemo(
+    () => new Map(heads.map((head, ordinal) => [head.at, { head, ordinal }])),
+    [heads],
+  );
+  const leadingHead = useMemo(() => {
+    const ordinal = heads.findIndex((h) => h.at < first && h.at + h.count > first);
+    return ordinal >= 0 ? { head: heads[ordinal]!, ordinal } : null;
+  }, [heads, first]);
+
+  const renderGroup = (h: Heading, n: number) => (
+    <div
+      key={`group-${h.label}`}
+      role="row"
+      aria-rowindex={h.at + n + 2}
+      className="absolute left-0 flex items-center border-b border-rule-strong bg-sheet-2"
+      style={{ top: (h.at + n) * ROW, height: ROW, width: total }}
+      data-testid="grid-group"
+    >
+      <div
+        role="gridcell"
+        aria-colspan={shown.length + (markable ? 1 : 0)}
+        className="sticky left-0 flex items-baseline gap-2 px-3 whitespace-nowrap"
+      >
+        <span className="font-semibold text-ink">{h.label}</span>
+        <span className="text-ink-2 tabular-nums">
+          {h.count} {h.count === 1 ? "record" : "records"}
+        </span>
+      </div>
+    </div>
+  );
 
   return (
     <div
@@ -149,7 +179,7 @@ export function Grid<R>({
       onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
       role="grid"
       aria-label={label}
-      aria-rowcount={rows.length + 1}
+      aria-rowcount={lines + 1}
       aria-colcount={shown.length + (markable ? 1 : 0)}
       data-testid="grid"
     >
@@ -186,37 +216,17 @@ export function Grid<R>({
         ))}
       </div>
       <div className="relative" style={{ width: total, height: lines * ROW }}>
-        {heads.map((h, n) =>
-          h.at + h.count > first && h.at < last ? (
-            <div
-              key={`group-${h.label}`}
-              role="row"
-              className="absolute left-0 flex items-center border-b border-rule-strong bg-sheet-2"
-              style={{ top: (h.at + n) * ROW, height: ROW, width: total }}
-              data-testid="grid-group"
-            >
-              <div
-                role="gridcell"
-                aria-colspan={shown.length + (markable ? 1 : 0)}
-                className="sticky left-0 flex items-baseline gap-2 px-3 whitespace-nowrap"
-              >
-                <span className="font-semibold text-ink">{h.label}</span>
-                <span className="text-ink-2 tabular-nums">
-                  {h.count} {h.count === 1 ? "record" : "records"}
-                </span>
-              </div>
-            </div>
-          ) : null,
-        )}
-        {rows.slice(first, last).map((row, offset) => {
+        {leadingHead ? renderGroup(leadingHead.head, leadingHead.ordinal) : null}
+        {rows.slice(first, last).flatMap((row, offset) => {
           const index = first + offset;
           const isSelected = index === selected;
           const isMarked = marked?.has(rowKey(row)) ?? false;
-          return (
+          const group = headAt.get(index);
+          const item = (
             <div
               key={rowKey(row)}
               role="row"
-              aria-rowindex={index + 2}
+              aria-rowindex={line(index) + 2}
               aria-selected={isSelected}
               data-marked={isMarked || undefined}
               data-row={rowKey(row)}
@@ -273,6 +283,7 @@ export function Grid<R>({
               ))}
             </div>
           );
+          return group ? [renderGroup(group.head, group.ordinal), item] : [item];
         })}
       </div>
       {rows.length === 0 ? (

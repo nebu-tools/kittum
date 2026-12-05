@@ -19,15 +19,56 @@ if TYPE_CHECKING:
 
 CTGOV_BASE = "https://clinicaltrials.gov/api/v2/studies"
 YEAR_PATTERN = re.compile(r"\b(19\d\d|20\d\d)\b")
-# A backslash before ASCII punctuation is a markdown escape (CommonMark, "Backslash escapes").
-MARKDOWN_ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
+# ASCII punctuation characters that may be backslash-escaped in CommonMark ("Backslash escapes").
+ASCII_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 
 
 def _plain(text: str) -> str:
     """ClinicalTrials.gov serves its text fields as markdown, with punctuation escaped
     ("\\[MT: Headspace\\]"). The record keeps the text a person reads ("[MT: Headspace]"), so
-    reviewers, the judge, and `find_quote` all see the same characters at the same offsets."""
-    return MARKDOWN_ESCAPE.sub(r"\1", text)
+    reviewers, the judge, and `find_quote` all see the same characters at the same offsets.
+    CommonMark code spans keep backslashes literal."""
+    out: list[str] = []
+    failed_ticks: set[int] = set()
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "`":
+            j = i
+            while j < n and text[j] == "`":
+                j += 1
+            ticks = j - i
+            close_end = -1
+            if ticks not in failed_ticks:
+                k = j
+                while k < n:
+                    if text[k] == "`":
+                        m = k
+                        while m < n and text[m] == "`":
+                            m += 1
+                        if m - k == ticks:
+                            close_end = m
+                            break
+                        k = m
+                    else:
+                        k += 1
+                if close_end == -1:
+                    failed_ticks.add(ticks)
+            if close_end != -1:
+                out.append(text[i:close_end])
+                i = close_end
+                continue
+            out.append(text[i:j])
+            i = j
+            continue
+        if ch == "\\" and i + 1 < n and text[i + 1] in ASCII_PUNCT:
+            out.append(text[i + 1])
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def _parse_study(study: dict[str, Any], raw_hash: Sha256, ordinal: int) -> SourceRecord:

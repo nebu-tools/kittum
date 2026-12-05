@@ -216,10 +216,31 @@ export function ExtractionRunsScreen() {
     }
     for (const block of out) {
       for (const f of block.review?.fields ?? []) {
-        // Keep a field that another reviewer accepted between the assertions fetch and the review
-        // fetch: without a matching assertion yet, it stays visible as an open row.
         if (assertions.some((a) => sameKey(a, f))) continue;
-        block.rows.push({ id: f.id, assertion: null, field: f, review: block.review });
+        // Another reviewer accepted this field between the assertions fetch and the review fetch:
+        // carry its acceptance into the row so counts, filters, provenance, styling, and ledger
+        // warnings agree with the review response.
+        const chosen = f.accepted ? f.proposals.find((p) => p.path === f.accepted) : null;
+        const assertion: Assertion | null =
+          (f.acceptance || f.accepted) && block.review
+            ? {
+                acceptance_id: f.acceptance?.id ?? f.id,
+                run_id: f.acceptance?.run_id ?? block.review.run.id,
+                document_hash: block.review.document.artifact_hash,
+                layer_id: block.review.layer.id,
+                key: f.key,
+                value: f.acceptance?.value ?? chosen?.value ?? null,
+                unit: f.acceptance?.unit ?? chosen?.unit ?? null,
+                policy: f.spec.policy,
+                anchor_id: f.acceptance?.anchor_id ?? chosen?.anchor_ids[0] ?? "",
+              }
+            : null;
+        block.rows.push({
+          id: assertion ? assertion.acceptance_id : f.id,
+          assertion,
+          field: f,
+          review: block.review,
+        });
       }
     }
     return out;

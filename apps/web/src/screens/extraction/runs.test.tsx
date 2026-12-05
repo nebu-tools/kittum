@@ -9,6 +9,7 @@ import { PROJECTS, REVIEWER } from "../../data/mock/protocol.ts";
 import type { Workbench } from "../../data/workbench.ts";
 import { createAppRouter } from "../../router.tsx";
 import { rememberReviewer } from "../project.tsx";
+import { press } from "../../test/app.tsx";
 import "../../styles.css";
 
 let unmount: (() => void) | undefined;
@@ -39,10 +40,13 @@ describe("extraction runs and review polish", () => {
     unmount = mountWith("/p/ivosidenib-cca/extraction", workbench);
 
     // The mock run has 21 fields, with field-01 already accepted in the review response.
-    // None of the 21 fields may be dropped.
+    // It stays visible AND classified as accepted, matching "1 of 21 accepted".
     await expect.element(page.getByRole("button", { name: /^All \(21\)$/ })).toBeVisible();
-    await expect.element(page.getByTestId("open-value").first()).toBeVisible();
-    expect(document.querySelectorAll("[data-testid=open-value]")).toHaveLength(21);
+    await expect.element(page.getByRole("button", { name: /^Accepted \(1\)$/ })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: /^To verify \(20\)$/ })).toBeVisible();
+    await expect.element(page.getByTestId("assertion").first()).toBeVisible();
+    expect(document.querySelectorAll("[data-testid=assertion]")).toHaveLength(1);
+    expect(document.querySelectorAll("[data-testid=open-value]")).toHaveLength(20);
   });
 
   test("fills Importance cells, sizes row toggles, and marks unverified acceptances in each row", async () => {
@@ -164,5 +168,60 @@ describe("extraction runs and review polish", () => {
     // Critical LLM-only row uses the waits amber tone until accepted.
     const criticalLlmRow = document.querySelectorAll("[data-testid=field-row]")[1]!;
     expect(criticalLlmRow.querySelector("[data-waits=true]")).not.toBeNull();
+  });
+
+  test("row Accept clears an unfinished edit on another field before switching selection", async () => {
+    const base = makeMockWorkbench();
+    const sent: Array<Parameters<Workbench["accept"]>[0]> = [];
+    const workbench: Workbench = {
+      ...base,
+      accept: (input) => {
+        sent.push(input);
+        return base.accept(input);
+      },
+    };
+    unmount = mountWith(`/p/ivosidenib-cca/extraction/${MOCK_RUN_ID}`, workbench);
+    await expect.element(page.getByText("1 of 21 accepted")).toBeVisible();
+
+    // Select field-16 (paths disagree; LLM path has a failed check) and pick its LLM path.
+    const row16 = document.querySelector<HTMLElement>(
+      "[data-testid=field-row][data-field-id=field-16]",
+    )!;
+    row16.click();
+    await press("2");
+
+    // Select Median follow-up (field-04), select "21·7" on the page, and start editing.
+    const row04 = document.querySelector<HTMLElement>(
+      "[data-testid=field-row][data-field-id=field-04]",
+    )!;
+    row04.click();
+    const wordSpan = () =>
+      [...document.querySelectorAll<HTMLElement>("[data-page='6'] .text-layer > span")].find(
+        (span) => span.textContent === "21·7",
+      );
+    await expect.poll(wordSpan).toBeTruthy();
+    const word = wordSpan()!;
+    const range = document.createRange();
+    range.selectNodeContents(word);
+    getSelection()?.removeAllRanges();
+    getSelection()?.addRange(range);
+    word.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    await press("e");
+    await expect
+      .element(page.getByTestId("extraction-notice"))
+      .toMatchTextContent("Edited to “21·7”");
+
+    // Click row Accept on field-16: its failed check blocks acceptance and switches selection
+    // to field-16, which must clear the unfinished edit from field-04.
+    row16.querySelector<HTMLButtonElement>("[data-testid=row-accept]")!.click();
+    await expect
+      .element(page.getByTestId("extraction-notice"))
+      .toMatchTextContent("A check failed.");
+    expect(document.querySelector<HTMLElement>("[aria-selected=true]")?.dataset["fieldId"]).toBe(
+      "field-16",
+    );
+    // Pressing Enter now must NOT send field-04's edit ("21·7") under field-16.
+    await press("Enter");
+    expect(sent).toHaveLength(0);
   });
 });
