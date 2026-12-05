@@ -338,6 +338,7 @@ def record(
                 "part": answer.part,
                 "recipe_id": model.recipe_id,
                 "model_identity": model.model_identity,
+                **({"model_revision": model.model_revision} if model.model_revision else {}),
                 "serving": model.serving,
                 "endpoint": model.endpoint,
                 "prompt_version": model.prompt_version,

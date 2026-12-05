@@ -23,7 +23,7 @@ from uuid import UUID
 from psycopg.types.json import Jsonb
 
 from kittum.core import Clock, Id, NotFoundError, Record, canonical_doi, new_id
-from kittum.corpus import latest_revision, propose_study_links, reports
+from kittum.corpus import latest_revision, propose_late_links, propose_study_links, reports
 from kittum.enrich import (
     SOURCES,
     Enrichment,
@@ -518,6 +518,15 @@ def correct_record_identifiers(
                 " where run_id = %s and occurrence_id = %s",
                 (Jsonb(remaining), latest_err["run_id"], occurrence_id),
             )
+    if clean_doi or clean_pmid or clean_pmcid:
+        propose_late_links(
+            tx,
+            project_id,
+            {occurrence_id: {"doi": clean_doi, "pmid": clean_pmid, "pmcid": clean_pmcid}},
+            found_by="lead",
+            actor_id=actor_id,
+            ledger=ledger,
+        )
     return record_enrichment(tx, project_id, occurrence_id)
 
 
@@ -690,6 +699,28 @@ def enrichment_handler(
                     run["project_id"],
                     trial_numbers,
                     found_by="Crossref",
+                    actor_id=run["requested_by"],
+                    ledger=ledger,
+                )
+            late_ids = {
+                row["occurrence_id"]: {
+                    "doi": row["doi"],
+                    "pmid": row["pmid"],
+                    "pmcid": row["pmcid"],
+                }
+                for row in tx.execute(
+                    "select occurrence_id, doi, pmid, pmcid from record_enrichment"
+                    " where project_id = %s"
+                    " and (doi is not null or pmid is not null or pmcid is not null)",
+                    (run["project_id"],),
+                ).fetchall()
+            }
+            if late_ids:
+                propose_late_links(
+                    tx,
+                    run["project_id"],
+                    late_ids,
+                    found_by="enrichment",
                     actor_id=run["requested_by"],
                     ledger=ledger,
                 )

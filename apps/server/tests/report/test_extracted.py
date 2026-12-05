@@ -103,6 +103,28 @@ def test_accepted_values_download_as_csv_and_json_and_verify_against_the_ledger(
         assert first.content == server.seen[0].content
         assert json.loads(first.content)["reasoning_effort"] == "none"
 
+        # The AI disclosure records the extraction LLM recipe's revision.
+        disclosure = env.client.post(
+            f"{base}/reports/targets/ai_disclosure/render",
+            json={"actor_id": str(env.requester)},
+        )
+        assert disclosure.status_code == 200, disclosure.text
+        disclosure_files = {
+            f["path"]: env.client.get(
+                f"{base}/reports/artifacts/{f['sha256']}", headers=lead
+            ).content
+            for f in disclosure.json()["artifact"]["files"]
+        }
+        (extraction_card,) = [
+            c
+            for c in json.loads(disclosure_files["ai_disclosure.json"])["prompts"]
+            if c["role"] == "extraction"
+        ]
+        assert extraction_card["model"]["revision"] == recipe.revision
+        disclosure_md = disclosure_files["ai_disclosure.md"].decode()
+        assert f"Revision: {recipe.revision}" in disclosure_md
+        assert "Not recorded for this role" not in disclosure_md
+
     rows = list(csv.DictReader(io.StringIO(files["extracted_values.csv"].decode())))
     data = json.loads(files["extracted_values.json"])
     assert [v["acceptance_id"] for v in data["values"]] == [r["acceptance_id"] for r in rows]

@@ -1,6 +1,6 @@
-// The protocol as the server stores it (`ReviewProtocol` dumped to JSON), read and changed only as
-// far as the form shows it. Everything else in a document (outcome definitions, reference sets)
-// passes through the form untouched; the YAML view edits it.
+// The protocol as the server stores it (`ReviewProtocol` dumped to JSON), read and changed for
+// the form. Everything the form does not show passes through untouched; the YAML view edits the
+// same document.
 import type { AiMark, ProtocolRevision, ProtocolSource, QueryDialect } from "../../data/schema.ts";
 
 export type Localized = Readonly<Record<string, string>>;
@@ -37,6 +37,32 @@ export interface Source {
   readonly platform?: string | null;
   readonly strategy?: string;
 }
+export type IdentifierKind = "doi" | "pmid" | "nct" | "isrctn" | "eudract" | "euct";
+export interface KnownInclude {
+  readonly kind: IdentifierKind;
+  readonly value: string;
+  readonly note?: string | null;
+}
+interface PressReview {
+  readonly status: "planned" | "done";
+  readonly reviewer?: string | null;
+  readonly reviewed_on?: string | null;
+}
+export interface ReferenceSet {
+  readonly development?: ReadonlyArray<KnownInclude>;
+  readonly validation?: ReadonlyArray<KnownInclude>;
+  readonly press?: PressReview | null;
+}
+interface FreshnessPolicy {
+  readonly max_age_months: number;
+  readonly deadline?: string | null;
+}
+interface StoppingPlan {
+  readonly method: "buscar";
+  readonly target_recall_percent: string;
+  readonly confidence_percent: string;
+  readonly minimum_screened_percent: string;
+}
 /** A topic's scopes: objects as the server stores them, question IDs as the form writes them. */
 type Scope = string | { readonly id: string };
 export interface Topic {
@@ -45,12 +71,14 @@ export interface Topic {
   readonly mode: string;
   readonly mode_rationale?: Localized | null;
   readonly validation_pack?: string | null;
-  readonly stopping?: unknown;
+  readonly stopping?: StoppingPlan | null;
   readonly audit?: {
     readonly sentinel_percent?: string;
     readonly random_audit_percent?: string;
     readonly census_of_disagreements?: boolean;
   };
+  readonly freshness?: FreshnessPolicy;
+  readonly reference_set?: ReferenceSet;
   readonly scopes: ReadonlyArray<Scope>;
   readonly criteria: ReadonlyArray<Criterion>;
   readonly source_plan: { readonly sources: ReadonlyArray<Source> };
@@ -63,10 +91,17 @@ export interface Topic {
     readonly user_template?: string | null;
   };
 }
-interface Outcome {
+export interface Outcome {
   readonly id: string;
   readonly category: string;
   readonly name: Localized;
+  readonly definition?: Localized | null;
+  readonly rationale?: Localized | null;
+}
+export interface EffectModifier {
+  readonly id: string;
+  readonly label: Localized;
+  readonly categories: ReadonlyArray<string>;
 }
 export interface Doc {
   readonly title: Localized;
@@ -74,6 +109,7 @@ export interface Doc {
   readonly default_language: string;
   readonly questions: ReadonlyArray<Question>;
   readonly outcomes: ReadonlyArray<Outcome>;
+  readonly effect_modifiers?: ReadonlyArray<EffectModifier>;
   readonly search_topics: ReadonlyArray<Topic>;
 }
 
@@ -185,22 +221,67 @@ export const freshId = (prefix: string, taken: ReadonlyArray<string>) => {
 
 /** What the server compiles: scopes as question IDs (it fills in their labels), and no empty
  * query, since a source without one is searched on its own platform. */
-export const forSaving = (doc: Doc): ProtocolSource =>
-  ({
+export const forSaving = (doc: Doc): ProtocolSource => {
+  const cleanText = (v: Localized | null | undefined): Localized | null | undefined => {
+    if (!v) return undefined;
+    const entries = Object.entries(v).filter(([, s]) => s.trim() !== "");
+    return entries.length ? Object.fromEntries(entries) : undefined;
+  };
+  const cleanInclude = (k: KnownInclude): KnownInclude => ({
+    kind: k.kind,
+    value: k.value,
+    ...(k.note?.trim() ? { note: k.note.trim() } : {}),
+  });
+  return {
     ...doc,
-    search_topics: doc.search_topics.map((t) => ({
-      ...t,
-      scopes: t.scopes.map((s) => (typeof s === "string" ? s : s.id)),
-      source_plan: {
-        ...t.source_plan,
-        sources: t.source_plan.sources.map((s) => {
-          if (s.strategy?.trim()) return s;
-          const { strategy: _, ...rest } = s;
-          return rest;
-        }),
-      },
-    })),
-  }) as unknown as ProtocolSource;
+    outcomes: doc.outcomes.map((o) => {
+      const def = cleanText(o.definition);
+      const rat = cleanText(o.rationale);
+      const { definition: _d, rationale: _r, ...rest } = o;
+      return {
+        ...rest,
+        ...(def ? { definition: def } : {}),
+        ...(rat ? { rationale: rat } : {}),
+      };
+    }),
+    ...(doc.effect_modifiers && doc.effect_modifiers.length > 0
+      ? {
+          effect_modifiers: doc.effect_modifiers.map((m) => ({
+            ...m,
+            categories: m.categories.map((c) => c.trim()).filter(Boolean),
+          })),
+        }
+      : {}),
+    search_topics: doc.search_topics.map((t) => {
+      const ref = t.reference_set;
+      const dev = (ref?.development ?? []).filter((k) => k.value.trim() !== "").map(cleanInclude);
+      const val = (ref?.validation ?? []).filter((k) => k.value.trim() !== "").map(cleanInclude);
+      const press = ref?.press
+        ? {
+            status: ref.press.status,
+            ...(ref.press.reviewer?.trim() ? { reviewer: ref.press.reviewer.trim() } : {}),
+            ...(ref.press.reviewed_on?.trim() ? { reviewed_on: ref.press.reviewed_on.trim() } : {}),
+          }
+        : null;
+      const { reference_set: _rs, ...topicRest } = t;
+      return {
+        ...topicRest,
+        scopes: t.scopes.map((s) => (typeof s === "string" ? s : s.id)),
+        ...(dev.length || val.length || press
+          ? { reference_set: { development: dev, validation: val, ...(press ? { press } : {}) } }
+          : {}),
+        source_plan: {
+          ...t.source_plan,
+          sources: t.source_plan.sources.map((s) => {
+            if (s.strategy?.trim()) return s;
+            const { strategy: _, ...rest } = s;
+            return rest;
+          }),
+        },
+      };
+    }),
+  } as unknown as ProtocolSource;
+};
 
 /** The interface a strategy is written for, as the server decides it. */
 export const dialectOf = (s: Source): QueryDialect | null => {
@@ -330,10 +411,35 @@ export const toDoc = (source: unknown): { readonly doc: Doc } | { readonly probl
       };
     }),
     outcomes: list(source, "outcomes", "").map((o, i) => {
-      withId(o, `outcomes[${i}]`);
-      plain(o, ["category"], `outcomes[${i}].`);
-      return { ...o, name: text(o, "name", `outcomes[${i}].`) };
+      const oat = `outcomes[${i}]`;
+      withId(o, oat);
+      plain(o, ["category"], `${oat}.`);
+      return {
+        ...o,
+        name: text(o, "name", `${oat}.`),
+        ...(o["definition"] !== undefined && o["definition"] !== null
+          ? { definition: text(o, "definition", `${oat}.`) }
+          : {}),
+        ...(o["rationale"] !== undefined && o["rationale"] !== null
+          ? { rationale: text(o, "rationale", `${oat}.`) }
+          : {}),
+      };
     }),
+    ...(source["effect_modifiers"] !== undefined
+      ? {
+          effect_modifiers: list(source, "effect_modifiers", "").map((m, i) => {
+            const mat = `effect_modifiers[${i}]`;
+            withId(m, mat);
+            return {
+              ...m,
+              label: text(m, "label", `${mat}.`),
+              categories: values(m, "categories", `${mat}.`).map((c) =>
+                typeof c === "string" ? c : String(c ?? ""),
+              ),
+            };
+          }),
+        }
+      : {}),
     search_topics: list(source, "search_topics", "").map((t, i) => {
       const at = `search_topics[${i}]`;
       withId(t, at);

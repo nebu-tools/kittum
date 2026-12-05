@@ -11,6 +11,7 @@ from uuid import UUID
 from kittum.core import Id, NotFoundError, new_id
 from kittum.corpus.dedupe import (
     generate_link_proposals,
+    late_identifier_proposals,
     normalize_registry_id,
     registry_evidence,
 )
@@ -160,9 +161,11 @@ def confirm(
     """Human confirmation of a link proposal, creating a new identity revision and ledger event.
 
     The proposal's occurrences are merged with their complete groups (see `merge`). Raises
-    `ValueError` for a proposal that is no longer pending.
+    `StaleRevision` when `parent_revision_id` is no longer the newest revision, and `ValueError`
+    for a proposal that is no longer pending.
     """
     _lock_confirmations(tx, project_id)
+    _require_latest_revision(tx, project_id, parent_revision_id)
     with tx.cursor() as cur:
         cur.execute(
             "select * from proposal where id = %s and project_id = %s",
@@ -298,6 +301,113 @@ def propose_study_links(
     return proposals
 
 
+def propose_late_links(
+    tx: Tx,
+    project_id: Id,
+    identifiers: Mapping[Id, Mapping[str, str | None]],
+    *,
+    found_by: str,
+    actor_id: Id,
+    ledger: Ledger,
+) -> list[LinkProposal]:
+    """Deduplication (`same_record`) and study-link (`same_study`) proposals from identifiers
+    (DOI, PMID, PMCID) filled in after the corpus was built, e.g. by enrichment or lead
+    correction. Writes a `corpus.proposed` event when any new proposal is created."""
+    revision = latest_revision(tx, project_id)
+    corpus_revision = tx.execute(
+        "select id from corpus_revision where project_id = %s order by created_at desc limit 1",
+        (project_id,),
+    ).fetchone()
+    if revision is None or corpus_revision is None:
+        return []
+
+    records_by_id = {}
+    report_of: dict[Id, Id] = {}
+    study_of: dict[Id, Id] = {}
+    for report in reports(tx, project_id, revision.id):
+        for record in report.records:
+            records_by_id[record.occurrence_id] = record
+            report_of[record.occurrence_id] = report.report_id
+            study_of[record.occurrence_id] = report.study_id
+
+    late_ids = {
+        oid: {
+            "doi": vals.get("doi"),
+            "pmid": vals.get("pmid"),
+            "pmcid": vals.get("pmcid"),
+        }
+        for oid, vals in identifiers.items()
+        if oid in records_by_id
+    }
+    if not late_ids:
+        return []
+
+    existing = list_proposals(tx, project_id)
+    existing_same_record = [
+        {report_of[o] for o in p.occurrence_ids if o in report_of}
+        for p in existing
+        if p.relation == "same_record"
+    ]
+    existing_same_study = [
+        {study_of[o] for o in p.occurrence_ids if o in study_of}
+        for p in existing
+        if p.relation == "same_study"
+    ]
+
+    proposals = late_identifier_proposals(
+        records_by_id,
+        report_of,
+        study_of,
+        late_ids,
+        existing_same_record=existing_same_record,
+        existing_same_study=existing_same_study,
+        found_by=found_by,
+    )
+    if not proposals:
+        return []
+
+    ledger.append(
+        tx,
+        EventDraft(
+            project_id=project_id,
+            type="corpus.proposed",
+            schema_version=1,
+            actor_id=actor_id,
+            payload={
+                "found_by": found_by,
+                "proposals": [
+                    {
+                        "id": str(p.id),
+                        "relation": p.relation,
+                        "occurrence_ids": [str(o) for o in p.occurrence_ids],
+                    }
+                    for p in proposals
+                ],
+            },
+        ),
+    )
+    for prop in proposals:
+        tx.execute(
+            """
+            insert into proposal (
+                id, project_id, corpus_revision_id, relation, occurrence_ids, evidence, status,
+                exact
+            ) values (%s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (
+                prop.id,
+                project_id,
+                corpus_revision["id"],
+                prop.relation,
+                list(prop.occurrence_ids),
+                list(prop.evidence),
+                prop.status,
+                prop.exact,
+            ),
+        )
+    return proposals
+
+
 def confirm_exact(
     tx: Tx,
     project_id: Id,
@@ -349,6 +459,23 @@ def _lock_confirmations(tx: Tx, project_id: Id) -> None:
     )
 
 
+def _require_latest_revision(tx: Tx, project_id: Id, parent_revision_id: Id) -> None:
+    """Require `parent_revision_id` to still be the project's newest identity revision.
+
+    Callers must hold `_lock_confirmations(tx, project_id)` first. Raises `NotFoundError` when
+    `parent_revision_id` does not belong to the project, and `StaleRevision` when a newer
+    revision already exists."""
+    newest = latest_revision(tx, project_id)
+    if newest is None:
+        raise NotFoundError(
+            f"Identity revision {parent_revision_id} not found in project {project_id}"
+        )
+    if newest.id != parent_revision_id:
+        with tx.cursor() as cur:
+            _require_revision(cur, project_id, parent_revision_id)
+        raise StaleRevision("The links changed since this page loaded. Reload it and try again.")
+
+
 def merge(
     tx: Tx,
     project_id: Id,
@@ -364,7 +491,10 @@ def merge(
 
     `same_record` and `same_report` union the complete report groups of the occurrences (and so
     their studies); `same_study` unions their complete study groups and keeps the report groups.
+    Raises `StaleRevision` when `parent_revision_id` is no longer the newest revision.
     """
+    _lock_confirmations(tx, project_id)
+    _require_latest_revision(tx, project_id, parent_revision_id)
     with tx.cursor() as cur:
         parent_links = _parent_links(cur, project_id, parent_revision_id)
         links = merge_links(parent_links, occurrence_ids, relation)
@@ -405,8 +535,11 @@ def split(
     """Human split of occurrences, undoing a previous merge without losing history.
 
     A `report` split moves each occurrence into a new report of its current study. A `study`
-    split moves the complete report group of each occurrence into a new study.
+    split moves the complete report group of each occurrence into a new study. Raises
+    `StaleRevision` when `parent_revision_id` is no longer the newest revision.
     """
+    _lock_confirmations(tx, project_id)
+    _require_latest_revision(tx, project_id, parent_revision_id)
     with tx.cursor() as cur:
         parent_links = _parent_links(cur, project_id, parent_revision_id)
         links = split_links(parent_links, occurrence_ids, level)
@@ -567,19 +700,27 @@ def links(tx: Tx, project_id: Id, revision_id: Id, *, ledger: Ledger) -> list[Co
     the records still together if they still make it: two records of a report, or records of two
     reports of a study."""
     with tx.cursor() as cur:
-        chain: list[dict[str, Any]] = []
-        at: Id | None = revision_id
-        while at is not None:
-            cur.execute(
-                "select id, parent_id, event_seq from identity_revision"
-                " where id = %s and project_id = %s",
-                (at, project_id),
+        cur.execute(
+            """
+            with recursive chain as (
+                select id, parent_id, event_seq, 0 as depth
+                from identity_revision
+                where id = %s and project_id = %s
+                union all
+                select r.id, r.parent_id, r.event_seq, c.depth + 1
+                from identity_revision r
+                join chain c on r.id = c.parent_id
+                where r.project_id = %s
             )
-            row = cur.fetchone()
-            if row is None:
-                break
-            chain.append(row)
-            at = row["parent_id"]
+            select id, parent_id, event_seq from chain order by depth desc
+            """,
+            (revision_id, project_id, project_id),
+        )
+        chain = cur.fetchall()
+        if not chain:
+            raise NotFoundError(
+                f"Identity revision {revision_id} not found in project {project_id}"
+            )
         evidence = {
             row["id"]: tuple(row["evidence"])
             for row in cur.execute(
@@ -587,20 +728,47 @@ def links(tx: Tx, project_id: Id, revision_id: Id, *, ledger: Ledger) -> list[Co
                 (project_id,),
             ).fetchall()
         }
-    found: list[CorpusLink] = []
-    for revision in reversed(chain):
-        events = ledger.events(
-            tx, project_id, after_seq=revision["event_seq"] - 1, through_seq=revision["event_seq"]
+    seqs = [r["event_seq"] for r in chain if r["event_seq"] is not None]
+    by_seq = (
+        {
+            e.seq: e
+            for e in ledger.events(tx, project_id, after_seq=min(seqs) - 1, through_seq=max(seqs))
+        }
+        if seqs
+        else {}
+    )
+    needed_revs: set[Id] = {revision_id}
+    for revision in chain:
+        event = by_seq.get(revision["event_seq"])
+        if event is not None and event.type == "corpus.split":
+            needed_revs.add(revision["id"])
+            if revision["parent_id"] is not None:
+                needed_revs.add(revision["parent_id"])
+    links_by_rev: dict[Id, dict[Id, dict[str, Any]]] = {}
+    with tx.cursor() as cur:
+        cur.execute(
+            """
+            select revision_id, occurrence_id, report_id, study_id, relation, source
+            from identity_link
+            where revision_id = any(%s)
+            order by revision_id, occurrence_id
+            """,
+            (list(needed_revs),),
         )
-        event = events[0] if events else None
+        for row in cur.fetchall():
+            links_by_rev.setdefault(row["revision_id"], {})[row["occurrence_id"]] = row
+
+    found: list[CorpusLink] = []
+    for revision in chain:
+        event = by_seq.get(revision["event_seq"])
         if event is None:
             continue
         payload = event.payload
         if event.type == "corpus.split":
             found = _after_split(
                 found,
-                _links_by_occurrence(tx, project_id, revision["parent_id"]),
-                _links_by_occurrence(tx, project_id, revision["id"]),
+                links_by_rev.get(revision["parent_id"], {}),
+                links_by_rev.get(revision["id"], {}),
             )
             continue
         if event.type not in ("corpus.confirmed", "corpus.merged"):
@@ -621,12 +789,7 @@ def links(tx: Tx, project_id: Id, revision_id: Id, *, ledger: Ledger) -> list[Co
                 revision_id=revision["id"],
             )
         )
-    return _still_together(found, _links_by_occurrence(tx, project_id, revision_id))
-
-
-def _links_by_occurrence(tx: Tx, project_id: Id, revision_id: Id) -> dict[Id, dict[str, Any]]:
-    with tx.cursor() as cur:
-        return {row["occurrence_id"]: row for row in _parent_links(cur, project_id, revision_id)}
+    return _still_together(found, links_by_rev.get(revision_id, {}))
 
 
 def _after_split(
@@ -839,6 +1002,7 @@ __all__ = [
     "list_proposals",
     "merge",
     "pool_files",
+    "propose_late_links",
     "propose_study_links",
     "reports",
     "searches",

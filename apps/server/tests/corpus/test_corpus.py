@@ -12,12 +12,15 @@ from kittum.corpus import (
     IdentityRevision,
     Relation,
     SplitLevel,
+    StaleRevision,
     confirm,
     confirm_exact,
     get_counts,
     ingest,
+    links,
     list_proposals,
     merge,
+    propose_late_links,
     propose_study_links,
     split,
 )
@@ -1008,3 +1011,309 @@ def test_a_preprint_or_a_notice_sharing_a_doi_is_left_for_the_lead_not_merged_in
     revision = confirm_exact(pg, proj_id, corpus.identity_revision_id, actor_id, ledger=ledger)
     assert get_counts(pg, proj_id, revision.id).duplicates_removed == 1
     assert [p.id for p in list_proposals(pg, proj_id, status="pending")] == [article.id]
+
+
+class _CountingCursor:
+    def __init__(self, inner, counter: list[int]) -> None:
+        self._inner = inner
+        self._counter = counter
+
+    def execute(self, *args, **kwargs):
+        self._counter[0] += 1
+        return self._inner.execute(*args, **kwargs)
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+    def __enter__(self):
+        self._inner.__enter__()
+        return self
+
+    def __exit__(self, *args):
+        return self._inner.__exit__(*args)
+
+
+class _CountingTx:
+    def __init__(self, inner: Tx) -> None:
+        self._inner = inner
+        self.queries = [0]
+
+    def cursor(self):
+        return _CountingCursor(self._inner.cursor(), self.queries)
+
+    def execute(self, *args, **kwargs):
+        self.queries[0] += 1
+        return self._inner.execute(*args, **kwargs)
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+
+@pytest.mark.postgres
+def test_links_query_count_is_constant_across_long_chain_with_splits(pg: Tx):
+    proj_id, actor_id = create_test_project_and_actor(pg)
+    ledger = InMemoryLedger()
+
+    recs = [
+        make_record(provider_record_id=f"rec-{i}", ordinal=i, title=f"Distinct trial {i}")
+        for i in range(12)
+    ]
+    artifacts = MemoryStore()
+    execution = run(
+        pg,
+        proj_id,
+        SearchPlan(topic_id="t1", source="pubmed", platform="PubMed", strategy="q"),
+        FakeSource(artifacts, records=recs),
+        artifacts=artifacts,
+        ledger=ledger,
+        actor_id=actor_id,
+    )
+    corpus = ingest(pg, proj_id, [execution], actor_id=actor_id, ledger=ledger)
+    oids = [r.occurrence_id for r in execution.records]
+
+    # Short chain: 1 merge.
+    rev = merge(
+        pg,
+        proj_id,
+        corpus.identity_revision_id,
+        [oids[0], oids[1]],
+        "same_report",
+        actor_id,
+        reason="initial pair",
+        ledger=ledger,
+    )
+    short_tx = _CountingTx(pg)
+    short_links = links(short_tx, proj_id, rev.id, ledger=ledger)
+    assert len(short_links) == 1
+
+    # Long chain: many merges and splits.
+    for i in range(2, 10, 2):
+        rev = merge(
+            pg,
+            proj_id,
+            rev.id,
+            [oids[i], oids[i + 1]],
+            "same_study",
+            actor_id,
+            reason=f"pair {i}",
+            ledger=ledger,
+        )
+        rev = split(
+            pg,
+            proj_id,
+            rev.id,
+            [oids[i + 1]],
+            "study",
+            actor_id,
+            reason=f"split {i}",
+            ledger=ledger,
+        )
+        rev = merge(
+            pg,
+            proj_id,
+            rev.id,
+            [oids[i], oids[i + 1]],
+            "same_study",
+            actor_id,
+            reason=f"study {i}",
+            ledger=ledger,
+        )
+
+    long_tx = _CountingTx(pg)
+    long_links = links(long_tx, proj_id, rev.id, ledger=ledger)
+    # Query count stays constant regardless of revision chain length or number of splits.
+    assert long_tx.queries[0] == short_tx.queries[0]
+    assert long_tx.queries[0] <= 4
+    # Initial report merge plus the 4 surviving study merges (split report merges were cleared).
+    assert len(long_links) == 5
+    assert sum(1 for ln in long_links if ln.relation == "same_study") == 4
+
+
+@pytest.mark.postgres
+def test_stale_parent_revision_rejected_for_confirm_merge_and_split(pg: Tx):
+    proj_id, actor_id = create_test_project_and_actor(pg)
+    ledger = InMemoryLedger()
+
+    recs = [
+        make_record(
+            provider_record_id="p1", ordinal=1, title="Shared study", doi="10.1000/stale-1"
+        ),
+        make_record(
+            provider_record_id="p2", ordinal=2, title="Shared study", doi="10.1000/stale-1"
+        ),
+        make_record(provider_record_id="p3", ordinal=3, title="Third record"),
+        make_record(provider_record_id="p4", ordinal=4, title="Fourth record"),
+    ]
+    artifacts = MemoryStore()
+    execution = run(
+        pg,
+        proj_id,
+        SearchPlan(topic_id="t1", source="pubmed", platform="PubMed", strategy="q"),
+        FakeSource(artifacts, records=recs),
+        artifacts=artifacts,
+        ledger=ledger,
+        actor_id=actor_id,
+    )
+    corpus = ingest(pg, proj_id, [execution], actor_id=actor_id, ledger=ledger)
+    oids = [r.occurrence_id for r in execution.records]
+    stale_rev_id = corpus.identity_revision_id
+    (proposal,) = list_proposals(pg, proj_id, status="pending")
+
+    # Advance to a newer revision so stale_rev_id is no longer latest.
+    newer = merge(
+        pg,
+        proj_id,
+        stale_rev_id,
+        [oids[2], oids[3]],
+        "same_study",
+        actor_id,
+        reason="advance revision",
+        ledger=ledger,
+    )
+    assert newer.id != stale_rev_id
+
+    # Single confirm, merge, and split all reject the stale parent revision.
+    with pytest.raises(StaleRevision):
+        confirm(pg, proj_id, stale_rev_id, proposal.id, actor_id, ledger=ledger)
+
+    with pytest.raises(StaleRevision):
+        merge(
+            pg,
+            proj_id,
+            stale_rev_id,
+            [oids[0], oids[2]],
+            "same_study",
+            actor_id,
+            reason="stale merge",
+            ledger=ledger,
+        )
+
+    with pytest.raises(StaleRevision):
+        split(
+            pg,
+            proj_id,
+            stale_rev_id,
+            [oids[2]],
+            "study",
+            actor_id,
+            reason="stale split",
+            ledger=ledger,
+        )
+
+    # Using the newest revision still succeeds.
+    confirmed = confirm(pg, proj_id, newer.id, proposal.id, actor_id, ledger=ledger)
+    assert confirmed.parent_id == newer.id
+
+
+@pytest.mark.postgres
+def test_ctgov_publication_pmids_and_late_identifiers_propose_links(pg: Tx):
+    proj_id, actor_id = create_test_project_and_actor(pg)
+    ledger = InMemoryLedger()
+
+    # Initial ingest:
+    # - rec_a lacks DOI/PMID and has a different title from rec_b, so initial dedupe misses them.
+    # - ctgov_rec lists publication PMIDs 39173175 (already on pub_initial) and 36943405 (only
+    #   filled in on rec_late_pub by enrichment later).
+    rec_a = make_record(
+        provider_record_id="imp-1",
+        ordinal=1,
+        title="Early conference abstract on novel therapy",
+        year=2021,
+    )
+    rec_b = make_record(
+        provider_record_id="pm-1",
+        ordinal=2,
+        title="Full journal report of the novel therapy trial",
+        doi="10.1000/late-match",
+        pmid="11223344",
+        year=2023,
+    )
+    ctgov_rec = SourceRecord(
+        occurrence_id=new_id(),
+        source="ctgov",
+        provider_record_id="NCT03625466",
+        ordinal=3,
+        title="Phase 2 trial of lumacaftor/ivacaftor",
+        registry_ids=("NCT03625466",),
+        publication_pmids=("39173175", "36943405"),
+        raw_hash=DUMMY_HASH,
+    )
+    pub_initial = make_record(
+        provider_record_id="pm-2",
+        ordinal=4,
+        title="Long-term impact of lumacaftor/ivacaftor",
+        pmid="39173175",
+        year=2024,
+    )
+    rec_late_pub = make_record(
+        provider_record_id="imp-2",
+        ordinal=5,
+        title="Effects of lumacaftor/ivacaftor in young children",
+        year=2023,
+    )
+
+    artifacts = MemoryStore()
+    execution = run(
+        pg,
+        proj_id,
+        SearchPlan(topic_id="t1", source="pubmed", platform="PubMed", strategy="q"),
+        FakeSource(artifacts, records=[rec_a, rec_b, ctgov_rec, pub_initial, rec_late_pub]),
+        artifacts=artifacts,
+        ledger=ledger,
+        actor_id=actor_id,
+    )
+    corpus = ingest(pg, proj_id, [execution], actor_id=actor_id, ledger=ledger)
+    by_provider = {r.provider_record_id: r.occurrence_id for r in execution.records}
+
+    # Initial ingest already links ctgov_rec <-> pub_initial via CT.gov's publication PMID.
+    initial_props = list_proposals(pg, proj_id)
+    assert len(initial_props) == 1
+    assert initial_props[0].relation == "same_study"
+    assert set(initial_props[0].occurrence_ids) == {
+        by_provider["NCT03625466"],
+        by_provider["pm-2"],
+    }
+    assert any("39173175" in ev for ev in initial_props[0].evidence)
+
+    # Late enrichment fills in DOI on imp-1 (matching pm-1) and PMID 36943405 on imp-2
+    # (matching NCT03625466's publication_pmids).
+    late = propose_late_links(
+        pg,
+        proj_id,
+        {
+            by_provider["imp-1"]: {"doi": "10.1000/late-match", "pmid": None, "pmcid": None},
+            by_provider["imp-2"]: {"doi": None, "pmid": "36943405", "pmcid": None},
+        },
+        found_by="enrichment",
+        actor_id=actor_id,
+        ledger=ledger,
+    )
+    by_rel = {p.relation: p for p in late}
+    assert set(by_rel) == {"same_record", "same_study"}
+    assert set(by_rel["same_record"].occurrence_ids) == {
+        by_provider["imp-1"],
+        by_provider["pm-1"],
+    }
+    assert by_rel["same_record"].exact is True
+    assert set(by_rel["same_study"].occurrence_ids) == {
+        by_provider["NCT03625466"],
+        by_provider["imp-2"],
+    }
+
+    # Running propose_late_links again with the same identifiers is a no-op.
+    again = propose_late_links(
+        pg,
+        proj_id,
+        {
+            by_provider["imp-1"]: {"doi": "10.1000/late-match", "pmid": None, "pmcid": None},
+            by_provider["imp-2"]: {"doi": None, "pmid": "36943405", "pmcid": None},
+        },
+        found_by="enrichment",
+        actor_id=actor_id,
+        ledger=ledger,
+    )
+    assert again == []
+
+    # The late exact duplicate can be confirmed in bulk.
+    rev = confirm_exact(pg, proj_id, corpus.identity_revision_id, actor_id, ledger=ledger)
+    assert get_counts(pg, proj_id, rev.id).duplicates_removed == 1

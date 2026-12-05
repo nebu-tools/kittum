@@ -278,12 +278,17 @@ describe("extraction review", { timeout: BUDGET }, () => {
     unmount = app.unmount;
     await expect.element(page.getByText("1 of 21 accepted"), settle).toBeVisible();
     const list = document.querySelector<HTMLElement>("[data-testid=fields]")!;
-    await showGroupRows();
+    const rows = await showGroupRows();
     // Away, the list scrolls off the two rows; back, the observer is slow to say so.
     setHidden(true);
     hold();
     list.scrollTop = 0;
-    await pause(300);
+    await expect
+      .poll(
+        () => rows[0]!.getBoundingClientRect().top > list.getBoundingClientRect().bottom,
+        settle,
+      )
+      .toBe(true);
     setHidden(false);
     clock.advance(VIEW_MS + 200);
     await groupAccept();
@@ -291,6 +296,7 @@ describe("extraction review", { timeout: BUDGET }, () => {
     expect(app.workbench.groupAccepts).toHaveLength(0);
     // Once the reports arrive, the rows count only when they are in view again.
     release();
+    await expect.poll(() => rows.every((r) => toldOutOfView(r, 0.99)), settle).toBe(true);
     clock.advance(VIEW_MS + 200);
     await groupAccept();
     await expect.element(notice(), settle).toMatchTextContent("has been on screen long enough");

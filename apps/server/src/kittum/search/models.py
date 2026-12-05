@@ -34,6 +34,7 @@ class SourceRecord(Record):
     pmid: str | None = None
     pmcid: str | None = None
     registry_ids: tuple[str, ...] = ()
+    publication_pmids: tuple[str, ...] = ()
     publication_types: tuple[str, ...] = ()
     raw_hash: Sha256
 

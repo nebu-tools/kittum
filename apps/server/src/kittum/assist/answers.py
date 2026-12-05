@@ -190,6 +190,7 @@ def _converse(
         purpose="draft" if purpose == "draft" else "improve",
         recipe_id=recipe_id,
         model_identity=last.model_identity if last else None,
+        model_revision=last.model_revision if last else None,
         serving=last.serving if last else None,
         endpoint=last.endpoint if last else None,
         reasoning_tokens=last.reasoning_tokens if last else 0,

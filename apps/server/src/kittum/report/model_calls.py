@@ -438,6 +438,10 @@ def prompt_cards(
                 prompt_hash=first.get("prompt_hash"),
                 recipe_id=first.get("recipe_id"),
                 model={
+                    "revision": next(
+                        (p["model_revision"] for p in payloads if p.get("model_revision")),
+                        None,
+                    ),
                     "serving": first.get("serving"),
                     "reasoning_tokens": first.get("reasoning_tokens") or None,
                     "endpoints": sorted({p["endpoint"] for p in payloads if p.get("endpoint")}),
@@ -471,6 +475,10 @@ def prompt_cards(
                 prompt_hash=None,
                 recipe_id=agent.get("model_id"),
                 model={
+                    "revision": next(
+                        (t["model_revision"] for t in transcripts if t and t.get("model_revision")),
+                        None,
+                    ),
                     "serving": first.get("serving"),
                     "reasoning_tokens": first.get("reasoning_tokens") or None,
                     "endpoints": sorted(

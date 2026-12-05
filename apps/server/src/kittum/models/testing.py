@@ -11,10 +11,12 @@ class RecordedBackend:
         *,
         default: str | None = None,
         model_identity: str | None = None,
+        model_revision: str | None = None,
     ) -> None:
         self._answers = answers or {}
         self._default = default
         self._model_identity = model_identity
+        self._model_revision = model_revision
         self.requests: list[CompletionRequest] = []
 
     @staticmethod
@@ -30,6 +32,7 @@ class RecordedBackend:
         return Completion(
             text=text,
             model_identity=self._model_identity or request.model_id,
+            model_revision=self._model_revision,
             request_hash=key,
             raw_response_hash=sha256_hex(text.encode()),
         )

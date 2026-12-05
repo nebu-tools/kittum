@@ -50,7 +50,19 @@ import {
 } from "./document.ts";
 import type { Draft } from "./draft.ts";
 import type { Preset } from "./document.ts";
-import type { Criterion, Doc, Localized, Question, Source, Topic } from "./document.ts";
+import type {
+  Criterion,
+  Doc,
+  EffectModifier,
+  IdentifierKind,
+  KnownInclude,
+  Localized,
+  Outcome,
+  Question,
+  ReferenceSet,
+  Source,
+  Topic,
+} from "./document.ts";
 
 /** An unsaved protocol in the form: edited from `base`, or new when `base` is null. */
 export interface Working {
@@ -1024,6 +1036,9 @@ function FormView({
   const { workbench } = useRouteContext({ from: "/p/$projectId" });
   const { project, me } = useProject();
   const [improving, setImproving] = useState<string | null>(null);
+  const [staleTranslations, setStaleTranslations] = useState<
+    Readonly<Record<string, ReadonlyArray<string>>>
+  >({});
   const seconds = useElapsed(improving !== null);
   const d = shown.doc;
   const base = shown.base;
@@ -1368,8 +1383,94 @@ function FormView({
                           c.polarity === "include"
                             ? "What a record must show to stay in, in one sentence"
                             : "What makes a record go out, in one sentence",
-                        onChange: (v) => editCriterion((x) => (x.text = localized(x.text, v))),
+                        onChange: (v) => {
+                          const otherLangs = Object.keys(c.text).filter((k) => k !== lang);
+                          if (otherLangs.length > 0 && v !== (c.text[lang] ?? "")) {
+                            const key = `${topic.id}:${c.id}`;
+                            setStaleTranslations((prev) => ({
+                              ...prev,
+                              [key]: [...new Set([...(prev[key] ?? []), ...otherLangs])],
+                            }));
+                          }
+                          editCriterion((x) => (x.text = localized(x.text, v)));
+                        },
                       })}
+                      {(() => {
+                        const key = `${topic.id}:${c.id}`;
+                        const otherLangs = Object.keys(c.text).filter((k) => k !== lang);
+                        const baseText = base
+                          ? (valueAt(docOf(base), `${part}.text`) as Localized | undefined)
+                          : undefined;
+                        const drifted =
+                          baseText && (baseText[lang] ?? "") !== (c.text[lang] ?? "")
+                            ? otherLangs.filter(
+                                (k) => baseText[k] !== undefined && baseText[k] === c.text[k],
+                              )
+                            : [];
+                        const stale = [
+                          ...new Set([...(staleTranslations[key] ?? []), ...drifted]),
+                        ].filter((k) => k !== lang && k in c.text);
+                        if (stale.length === 0) return null;
+                        return (
+                          <div
+                            data-testid="stale-translation-warning"
+                            className="grid gap-2 rounded-[4px] border border-unclear bg-sheet-2 px-3 py-2 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-medium text-ink">
+                                Default wording changed: translations ({stale.join(", ")}) may be
+                                out of date.
+                              </span>
+                              {suggestion ? null : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    editCriterion((x) => {
+                                      const next: Record<string, string> = { ...x.text };
+                                      for (const k of stale) delete next[k];
+                                      x.text = next;
+                                    });
+                                    setStaleTranslations((prev) => {
+                                      const next = { ...prev };
+                                      delete next[key];
+                                      return next;
+                                    });
+                                  }}
+                                  className="ml-auto text-petrol underline hover:text-ink"
+                                >
+                                  Clear stale translations
+                                </button>
+                              )}
+                            </div>
+                            {stale.map((trLang) => (
+                              <div key={trLang} className="grid gap-1">
+                                <label
+                                  htmlFor={`${c.id}-text-${trLang}`}
+                                  className="text-xs text-ink-2"
+                                >
+                                  Translation ({trLang})
+                                </label>
+                                <TextArea
+                                  id={`${c.id}-text-${trLang}`}
+                                  rows={2}
+                                  disabled={suggestion}
+                                  value={c.text[trLang] ?? ""}
+                                  onChange={(e) => {
+                                    const nextVal = e.currentTarget.value;
+                                    editCriterion((x) => {
+                                      x.text = { ...x.text, [trLang]: nextVal };
+                                    });
+                                    setStaleTranslations((prev) => ({
+                                      ...prev,
+                                      [key]: (prev[key] ?? []).filter((k) => k !== trLang),
+                                    }));
+                                  }}
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })()}
                       {field({
                         id: `${c.id}-short`,
                         label: "Short label on the screening strip",
@@ -1576,36 +1677,90 @@ function FormView({
         )}
 
         <SectionHead id="form-outcomes" title="Outcomes" />
-        <ul className="grid gap-2">
-          {d.outcomes.map((o, oi) =>
-            field({
-              id: `outcome-${o.id}`,
-              label: outcomeLabel(d.outcomes, oi),
-              part: `outcomes[${o.id}].name`,
-              at: `outcomes[${oi}]`,
-              value: t(o.name),
-              onChange: (v) =>
-                change((x) => {
-                  x.outcomes = x.outcomes.map((y) =>
-                    y.id === o.id ? { ...y, name: localized(y.name, v) } : y,
-                  );
-                }),
-              after:
-                suggestion || d.outcomes.length < 2 ? null : (
-                  <RemoveButton
-                    label={`Remove outcome ${oi + 1}`}
-                    onClick={() =>
-                      change((x) => {
-                        x.outcomes = x.outcomes.filter((y) => y.id !== o.id);
-                        x.questions = x.questions.map((y) =>
-                          y.outcomes ? { ...y, outcomes: y.outcomes.filter((z) => z !== o.id) } : y,
-                        );
-                      })
-                    }
-                  />
-                ),
-            }),
-          )}
+        <ul className="grid gap-4">
+          {d.outcomes.map((o, oi) => {
+            const editOutcome = (fn: (x: Mutable<Outcome>) => void) =>
+              change((x) => {
+                x.outcomes = x.outcomes.map((y) => {
+                  if (y.id !== o.id) return y;
+                  const next = { ...y } as Mutable<Outcome>;
+                  fn(next);
+                  return next;
+                });
+              });
+            return (
+              <li key={o.id} data-testid="outcome" className="grid gap-2">
+                {field({
+                  id: `outcome-${o.id}`,
+                  label: outcomeLabel(d.outcomes, oi),
+                  part: `outcomes[${o.id}].name`,
+                  at: `outcomes[${oi}]`,
+                  value: t(o.name),
+                  onChange: (v) => editOutcome((x) => (x.name = localized(x.name, v))),
+                  after: (
+                    <span className="flex items-center gap-2">
+                      <Select
+                        aria-label={`Category of outcome ${oi + 1}`}
+                        value={o.category}
+                        disabled={suggestion}
+                        onChange={(e) => {
+                          const v = e.currentTarget.value;
+                          editOutcome((x) => (x.category = v));
+                        }}
+                        className="!w-auto !py-0.5 !text-xs"
+                      >
+                        <option value="primary">Primary</option>
+                        <option value="secondary">Secondary</option>
+                      </Select>
+                      {suggestion || d.outcomes.length < 2 ? null : (
+                        <RemoveButton
+                          label={`Remove outcome ${oi + 1}`}
+                          onClick={() =>
+                            change((x) => {
+                              x.outcomes = x.outcomes.filter((y) => y.id !== o.id);
+                              x.questions = x.questions.map((y) =>
+                                y.outcomes
+                                  ? { ...y, outcomes: y.outcomes.filter((z) => z !== o.id) }
+                                  : y,
+                              );
+                            })
+                          }
+                        />
+                      )}
+                    </span>
+                  ),
+                })}
+                {field({
+                  id: `outcome-${o.id}-definition`,
+                  label: "Definition",
+                  part: `outcomes[${o.id}].definition`,
+                  at: `outcomes[${oi}].definition`,
+                  value: t(o.definition ?? undefined),
+                  multiline: true,
+                  rows: 2,
+                  placeholder: "How the outcome is measured and at what time point (optional)",
+                  onChange: (v) =>
+                    editOutcome((x) => {
+                      if (v.trim()) x.definition = localized(x.definition ?? {}, v);
+                      else delete x.definition;
+                    }),
+                })}
+                {field({
+                  id: `outcome-${o.id}-rationale`,
+                  label: "Rationale",
+                  part: `outcomes[${o.id}].rationale`,
+                  at: `outcomes[${oi}].rationale`,
+                  value: t(o.rationale ?? undefined),
+                  placeholder: "Why this outcome is included (optional)",
+                  onChange: (v) =>
+                    editOutcome((x) => {
+                      if (v.trim()) x.rationale = localized(x.rationale ?? {}, v);
+                      else delete x.rationale;
+                    }),
+                })}
+              </li>
+            );
+          })}
         </ul>
         {suggestion ? null : (
           <AddButton
@@ -1623,12 +1778,106 @@ function FormView({
           </AddButton>
         )}
 
+        <SectionHead id="form-effect-modifiers" title="Effect modifiers" />
+        {(d.effect_modifiers ?? []).length > 0 ? (
+          <ul className="grid gap-3" data-testid="effect-modifiers">
+            {(d.effect_modifiers ?? []).map((mod, mi) => {
+              const editModifier = (fn: (x: Mutable<EffectModifier>) => void) =>
+                change((x) => {
+                  x.effect_modifiers = (x.effect_modifiers ?? []).map((y, i) => {
+                    if (i !== mi) return y;
+                    const next = { ...y } as Mutable<EffectModifier>;
+                    fn(next);
+                    return next;
+                  });
+                });
+              return (
+                <li key={mod.id} data-testid="effect-modifier" className="grid gap-2">
+                  {field({
+                    id: `modifier-${mod.id}-label`,
+                    label: `Effect modifier ${mi + 1}`,
+                    part: `effect_modifiers[${mod.id}].label`,
+                    at: `effect_modifiers[${mi}].label`,
+                    value: t(mod.label),
+                    placeholder: "e.g. Age group or baseline severity",
+                    onChange: (v) => editModifier((x) => (x.label = localized(x.label, v))),
+                    after: suggestion ? null : (
+                      <RemoveButton
+                        label={`Remove effect modifier ${mi + 1}`}
+                        onClick={() =>
+                          change((x) => {
+                            x.effect_modifiers = (x.effect_modifiers ?? []).filter(
+                              (_, i) => i !== mi,
+                            );
+                          })
+                        }
+                      />
+                    ),
+                  })}
+                  {field({
+                    id: `modifier-${mod.id}-categories`,
+                    label: "Subgroup categories (comma-separated)",
+                    part: `effect_modifiers[${mod.id}].categories`,
+                    at: `effect_modifiers[${mi}].categories`,
+                    value: mod.categories.join(", "),
+                    placeholder: "e.g. <65 years, >=65 years",
+                    onChange: (v) =>
+                      editModifier((x) => {
+                        x.categories = v
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                      }),
+                  })}
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="text-sm text-ink-2">
+            No effect modifiers defined. Add subgroups or covariates planned for analysis.
+          </p>
+        )}
+        {suggestion ? null : (
+          <AddButton
+            onClick={() =>
+              change((x) => {
+                const list = x.effect_modifiers ?? [];
+                const id = freshId(
+                  "em",
+                  list.map((m) => m.id),
+                );
+                x.effect_modifiers = [...list, { id, label: { [lang]: "" }, categories: [] }];
+              })
+            }
+          >
+            Add an effect modifier
+          </AddButton>
+        )}
+
         {d.search_topics.map((topic, ti) => {
           const tat = `search_topics[${ti}]`;
           const editTopic = (fn: (x: Mutable<Topic>) => void) => change((x) => fn(topicAt(x, ti)));
+          const topicScopeIds = topic.scopes.map((s) => (typeof s === "string" ? s : s.id));
           return (
             <section key={topic.id} data-testid="topic">
-              <SectionHead title={`Search topic: ${t(topic.label)}`} />
+              <div className="mt-10 mb-3 flex items-baseline gap-3">
+                <h2 className="text-lg font-semibold">
+                  Search topic: {t(topic.label) || topic.id}
+                </h2>
+                {suggestion || d.search_topics.length < 2 ? null : (
+                  <span className="ml-auto">
+                    <RemoveButton
+                      label={`Remove search topic ${t(topic.label) || topic.id}`}
+                      onClick={() =>
+                        change((x) => {
+                          x.search_topics = x.search_topics.filter((_, i) => i !== ti);
+                        })
+                      }
+                    />
+                  </span>
+                )}
+              </div>
               {field({
                 id: `${topic.id}-label`,
                 label: "Name of the search topic",
@@ -1637,6 +1886,38 @@ function FormView({
                 value: t(topic.label),
                 onChange: (v) => editTopic((x) => (x.label = localized(x.label, v))),
               })}
+              {d.questions.length > 0 ? (
+                <fieldset className="mt-3 grid gap-1 text-sm">
+                  <legend className="text-xs font-medium text-ink-2">
+                    Questions covered by this search topic
+                  </legend>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1">
+                    {d.questions.map((q, qi) => (
+                      <label key={q.id} className="inline-flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          disabled={suggestion}
+                          checked={topicScopeIds.includes(q.id)}
+                          onChange={(e) => {
+                            const on = e.currentTarget.checked;
+                            editTopic((x) => {
+                              const currentIds = x.scopes.map((s) =>
+                                typeof s === "string" ? s : s.id,
+                              );
+                              x.scopes = on
+                                ? [...new Set([...currentIds, q.id])]
+                                : currentIds.filter((id) => id !== q.id);
+                            });
+                          }}
+                          className="accent-[var(--petrol)]"
+                        />
+                        <span>{q.short_label || t(q.label) || `Question ${qi + 1}`}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <FieldIssues issues={issuesAt(issues, `${tat}.scopes`)} />
+                </fieldset>
+              ) : null}
               <div id={`form-mode-${topic.id}`} className="mt-5 grid gap-2.5" data-testid="mode">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                   <span className="flex items-center gap-1.5">
@@ -1913,11 +2194,247 @@ function FormView({
                   ))}
                 </div>
               )}
+              <ReferenceSetEditor
+                topic={topic}
+                disabled={suggestion}
+                onChange={(next) => editTopic((x) => (x.reference_set = next))}
+              />
             </section>
           );
         })}
+        {suggestion ? null : (
+          <div className="mt-6">
+            <AddButton
+              onClick={() =>
+                change((x) => {
+                  const id = freshId(
+                    "topic",
+                    x.search_topics.map((tp) => tp.id),
+                  );
+                  const cId = freshId(
+                    "C",
+                    x.search_topics.flatMap((tp) => tp.criteria.map((c) => c.id)),
+                  );
+                  x.search_topics = [
+                    ...x.search_topics,
+                    {
+                      id,
+                      label: { [lang]: `Topic ${x.search_topics.length + 1}` },
+                      mode: "M1",
+                      scopes: x.questions.length ? [x.questions[0]!.id] : [],
+                      audit: { sentinel_percent: "1", random_audit_percent: "10" },
+                      freshness: { max_age_months: 12 },
+                      source_plan: { sources: [PUBMED("medline")] },
+                      criteria: [
+                        {
+                          id: cId,
+                          slot: "population",
+                          polarity: "include",
+                          text: { [lang]: "" },
+                          decidable_at: ["title_abstract", "full_text"],
+                          applies_to: [id],
+                        },
+                      ],
+                    },
+                  ];
+                })
+              }
+            >
+              Add a search topic
+            </AddButton>
+          </div>
+        )}
       </article>
     </section>
+  );
+}
+
+const IDENTIFIER_KINDS: ReadonlyArray<readonly [IdentifierKind, string]> = [
+  ["doi", "DOI"],
+  ["pmid", "PMID"],
+  ["nct", "NCT"],
+  ["isrctn", "ISRCTN"],
+  ["eudract", "EudraCT"],
+  ["euct", "EUCT"],
+];
+
+function ReferenceSetEditor({
+  topic,
+  disabled,
+  onChange,
+}: {
+  topic: Topic;
+  disabled: boolean;
+  onChange: (next: ReferenceSet) => void;
+}) {
+  const ref = topic.reference_set ?? {};
+  const dev = ref.development ?? [];
+  const val = ref.validation ?? [];
+  const press = ref.press ?? null;
+
+  const updateList = (key: "development" | "validation", nextList: ReadonlyArray<KnownInclude>) => {
+    onChange({ ...ref, [key]: nextList });
+  };
+
+  const renderList = (
+    key: "development" | "validation",
+    title: string,
+    items: ReadonlyArray<KnownInclude>,
+  ) => (
+    <div className="grid gap-2">
+      <h4 className="text-xs font-semibold text-ink-2">{title}</h4>
+      {items.length > 0 ? (
+        <ul className="grid gap-2">
+          {items.map((item, i) => (
+            <li
+              key={`${key}-${i}`}
+              className="grid grid-cols-[6.5rem_minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2"
+            >
+              <Select
+                aria-label={`${title} identifier kind ${i + 1}`}
+                value={item.kind}
+                disabled={disabled}
+                onChange={(e) => {
+                  const kind = e.currentTarget.value as IdentifierKind;
+                  updateList(
+                    key,
+                    items.map((x, idx) => (idx === i ? { ...x, kind } : x)),
+                  );
+                }}
+                className="!py-1 !text-xs"
+              >
+                {IDENTIFIER_KINDS.map(([k, label]) => (
+                  <option key={k} value={k}>
+                    {label}
+                  </option>
+                ))}
+              </Select>
+              <input
+                type="text"
+                aria-label={`${title} identifier value ${i + 1}`}
+                disabled={disabled}
+                value={item.value}
+                placeholder="e.g. 10.1056/NEJMoa123 or 12345678"
+                onChange={(e) => {
+                  const value = e.currentTarget.value;
+                  updateList(
+                    key,
+                    items.map((x, idx) => (idx === i ? { ...x, value } : x)),
+                  );
+                }}
+                className="w-full rounded-[4px] border border-rule-strong bg-sheet px-2.5 py-1 text-sm text-ink placeholder:text-ink-3"
+              />
+              <input
+                type="text"
+                aria-label={`${title} note ${i + 1}`}
+                disabled={disabled}
+                value={item.note ?? ""}
+                placeholder="Note (optional)"
+                onChange={(e) => {
+                  const note = e.currentTarget.value;
+                  updateList(
+                    key,
+                    items.map((x, idx) => (idx === i ? { ...x, note: note || null } : x)),
+                  );
+                }}
+                className="w-full rounded-[4px] border border-rule-strong bg-sheet px-2.5 py-1 text-sm text-ink placeholder:text-ink-3"
+              />
+              {disabled ? null : (
+                <RemoveButton
+                  label={`Remove ${title.toLowerCase()} record ${i + 1}`}
+                  onClick={() =>
+                    updateList(
+                      key,
+                      items.filter((_, idx) => idx !== i),
+                    )
+                  }
+                />
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {disabled ? null : (
+        <AddButton
+          onClick={() => updateList(key, [...items, { kind: "pmid", value: "", note: null }])}
+        >
+          Add {key === "development" ? "development" : "validation"} record
+        </AddButton>
+      )}
+    </div>
+  );
+
+  return (
+    <div
+      id={`form-reference-set-${topic.id}`}
+      data-testid="reference-set"
+      className="mt-6 grid gap-3"
+    >
+      <h3 className="text-md font-semibold">Reference set</h3>
+      {renderList("development", "Development set", dev)}
+      {renderList("validation", "Validation set", val)}
+      <div className="grid gap-2">
+        <h4 className="text-xs font-semibold text-ink-2">PRESS peer review</h4>
+        <div className="grid grid-cols-[8rem_minmax(0,1fr)_10rem] items-center gap-2">
+          <Select
+            aria-label={`PRESS review status for ${topic.id}`}
+            value={press?.status ?? ""}
+            disabled={disabled}
+            onChange={(e) => {
+              const status = e.currentTarget.value;
+              if (status === "planned" || status === "done") {
+                onChange({
+                  ...ref,
+                  press: {
+                    status,
+                    reviewer: press?.reviewer ?? null,
+                    reviewed_on: press?.reviewed_on ?? null,
+                  },
+                });
+              } else {
+                onChange({ ...ref, press: null });
+              }
+            }}
+            className="!py-1 !text-xs"
+          >
+            <option value="">Not recorded</option>
+            <option value="planned">Planned</option>
+            <option value="done">Done</option>
+          </Select>
+          {press ? (
+            <>
+              <input
+                type="text"
+                aria-label={`PRESS reviewer for ${topic.id}`}
+                disabled={disabled}
+                value={press.reviewer ?? ""}
+                placeholder="Reviewer (optional)"
+                onChange={(e) =>
+                  onChange({
+                    ...ref,
+                    press: { ...press, reviewer: e.currentTarget.value || null },
+                  })
+                }
+                className="w-full rounded-[4px] border border-rule-strong bg-sheet px-2.5 py-1 text-sm text-ink placeholder:text-ink-3"
+              />
+              <input
+                type="date"
+                aria-label={`PRESS review date for ${topic.id}`}
+                disabled={disabled}
+                value={press.reviewed_on ?? ""}
+                onChange={(e) =>
+                  onChange({
+                    ...ref,
+                    press: { ...press, reviewed_on: e.currentTarget.value || null },
+                  })
+                }
+                className="w-full rounded-[4px] border border-rule-strong bg-sheet px-2.5 py-1 text-sm text-ink"
+              />
+            </>
+          ) : null}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -2464,6 +2981,7 @@ function FormLinks({ doc }: { doc: Doc }) {
     ),
     ["form-questions", "Questions"],
     ["form-outcomes", "Outcomes"],
+    ["form-effect-modifiers", "Effect modifiers"],
     ...doc.search_topics.flatMap(
       (t) =>
         [
@@ -2471,6 +2989,7 @@ function FormLinks({ doc }: { doc: Doc }) {
           [`form-instructions-${t.id}`, `Instructions for the AI${named(t)}`],
           [`bench-${t.id}`, `Test bench${named(t)}`],
           [`form-sources-${t.id}`, `Sources and queries${named(t)}`],
+          [`form-reference-set-${t.id}`, `Reference set${named(t)}`],
         ] as const,
     ),
   ];

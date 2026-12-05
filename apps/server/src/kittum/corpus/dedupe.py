@@ -378,6 +378,24 @@ def generate_link_proposals(records: list[SourceRecord]) -> list[LinkProposal]:
         unique_occ_ids = tuple(sorted(set(occ_ids)))
         if len({dset.find(oid) for oid in unique_occ_ids}) >= 2:
             shared[unique_occ_ids].append(registry_evidence(reg_id))
+
+    # ClinicalTrials.gov records list publication PMIDs (RESULT / DERIVED references): propose
+    # a same_study link between the trial record and any record with a matching PMID.
+    pmid_to_records: dict[str, list[Id]] = defaultdict(list)
+    for rec in records:
+        if norm_pmid := normalize_pmid(rec.pmid):
+            pmid_to_records[norm_pmid].append(rec.occurrence_id)
+    for rec in records:
+        for pub_pmid in rec.publication_pmids:
+            norm_pub = normalize_pmid(pub_pmid)
+            if not norm_pub or norm_pub not in pmid_to_records:
+                continue
+            unique_occ_ids = tuple(sorted({rec.occurrence_id, *pmid_to_records[norm_pub]}))
+            if len({dset.find(oid) for oid in unique_occ_ids}) >= 2:
+                ev = f"Trial registry lists publication PMID {norm_pub}"
+                if ev not in shared[unique_occ_ids]:
+                    shared[unique_occ_ids].append(ev)
+
     for occ_ids, evidence in shared.items():
         proposals.append(
             LinkProposal(
@@ -385,6 +403,133 @@ def generate_link_proposals(records: list[SourceRecord]) -> list[LinkProposal]:
                 occurrence_ids=occ_ids,
                 relation="same_study",
                 evidence=tuple(evidence),
+            )
+        )
+
+    return proposals
+
+
+def late_identifier_proposals(
+    records_by_id: dict[Id, SourceRecord],
+    report_of: dict[Id, Id],
+    study_of: dict[Id, Id],
+    late_ids: dict[Id, dict[str, str | None]],
+    *,
+    existing_same_record: list[set[Id]],
+    existing_same_study: list[set[Id]],
+    found_by: str,
+) -> list[LinkProposal]:
+    """Generate `same_record` and `same_study` proposals unlocked by late identifiers (DOI, PMID,
+    or PMCID filled in by enrichment or lead correction after initial corpus ingestion).
+
+    Never alters existing records or links; only proposes links across distinct reports/studies
+    that are not already covered by an earlier proposal of any status."""
+    effective: dict[Id, SourceRecord] = {}
+    for oid, rec in records_by_id.items():
+        extra = late_ids.get(oid)
+        if extra:
+            effective[oid] = rec.model_copy(
+                update={
+                    "doi": rec.doi or extra.get("doi"),
+                    "pmid": rec.pmid or extra.get("pmid"),
+                    "pmcid": rec.pmcid or extra.get("pmcid"),
+                }
+            )
+        else:
+            effective[oid] = rec
+
+    proposals: list[LinkProposal] = []
+
+    # 1. Late same_record proposals: records in different reports that now share a DOI/PMID/PMCID.
+    buckets: dict[tuple[str, str], list[Id]] = defaultdict(list)
+    for oid, rec in effective.items():
+        for kind, val in (
+            ("doi", canonical_doi(rec.doi)),
+            ("pmid", normalize_pmid(rec.pmid)),
+            ("pmcid", normalize_pmcid(rec.pmcid)),
+        ):
+            if val:
+                buckets[(kind, val)].append(oid)
+
+    dset = _DisjointSet()
+    evidence_map: dict[Id, list[str]] = defaultdict(list)
+    touched: set[Id] = set()
+    for (_kind, _val), oids in sorted(buckets.items()):
+        if len(oids) < 2:
+            continue
+        if not any(oid in late_ids for oid in oids):
+            continue
+        if len({report_of[oid] for oid in oids}) < 2:
+            continue
+        for oid in oids:
+            dset.add(effective[oid])
+        for i in range(len(oids)):
+            for j in range(i + 1, len(oids)):
+                a, b = oids[i], oids[j]
+                is_match, ev = check_same_record(effective[a], effective[b])
+                if is_match and ev and dset.union(a, b):
+                    annotated = f"{ev} (from {found_by})"
+                    evidence_map[a].append(annotated)
+                    evidence_map[b].append(annotated)
+                    touched.add(a)
+                    touched.add(b)
+
+    groups: dict[Id, list[Id]] = defaultdict(list)
+    for oid in touched:
+        groups[dset.find(oid)].append(oid)
+
+    for group in groups.values():
+        group_reports = {report_of[oid] for oid in group}
+        if len(group_reports) < 2:
+            continue
+        if any(group_reports <= k for k in existing_same_record):
+            continue
+        all_ev: list[str] = []
+        for oid in group:
+            all_ev.extend(evidence_map.get(oid, []))
+        deduped_ev = tuple(sorted(set(all_ev)))
+        proposals.append(
+            LinkProposal(
+                id=new_id(),
+                occurrence_ids=tuple(sorted(group)),
+                relation="same_record",
+                evidence=deduped_ev,
+                exact=all(e.startswith(_IDENTIFIER_EVIDENCE) for e in deduped_ev),
+            )
+        )
+
+    # 2. Late same_study proposals: CT.gov publication PMIDs matched against late PMIDs.
+    by_pmid: dict[str, list[Id]] = defaultdict(list)
+    for oid, rec in effective.items():
+        if norm_pmid := normalize_pmid(rec.pmid):
+            by_pmid[norm_pmid].append(oid)
+
+    shared_study: dict[tuple[Id, ...], list[str]] = defaultdict(list)
+    for reg_oid, rec in sorted(effective.items()):
+        for pub_pmid in rec.publication_pmids:
+            norm_pub = normalize_pmid(pub_pmid)
+            if not norm_pub or norm_pub not in by_pmid:
+                continue
+            matched = [o for o in by_pmid[norm_pub] if o != reg_oid]
+            if not matched:
+                continue
+            if reg_oid not in late_ids and not any(o in late_ids for o in matched):
+                continue
+            oids = tuple(sorted({reg_oid, *matched}))
+            studies = {study_of[o] for o in oids}
+            if len(studies) < 2 or any(studies <= k for k in existing_same_study):
+                continue
+            ev = f"Trial registry lists publication PMID {norm_pub} (from {found_by})"
+            if ev not in shared_study[oids]:
+                shared_study[oids].append(ev)
+
+    for oids, ev_list in shared_study.items():
+        proposals.append(
+            LinkProposal(
+                id=new_id(),
+                occurrence_ids=oids,
+                relation="same_study",
+                evidence=tuple(ev_list),
             )
         )
 
