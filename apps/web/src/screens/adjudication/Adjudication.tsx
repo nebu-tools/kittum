@@ -46,7 +46,7 @@ const STAGE_LABEL = { title_abstract: "Title and abstract", full_text: "Full tex
 
 export function AdjudicationQueue() {
   const { workbench } = useRouteContext({ from: "/p/$projectId" });
-  const { project, me, labels, scopeLabel, adjudicatedStages, screeningStage } = useProject();
+  const { project, me, labels, scopeLabel, adjudicatedStages, canOpenTable } = useProject();
   const [conflicts, setConflicts] = useState<ReadonlyArray<Conflict> | null>(null);
   const [counts, setCounts] = useState<ReadonlyArray<ScopeStatus | null>>([]);
   const [error, setError] = useState<string | null>(null);
@@ -81,27 +81,23 @@ export function AdjudicationQueue() {
   }, [workbench, project.id, me.actor_id, adjudicatedStages, reload]);
 
   const params = { projectId: project.id };
-  // The table lists the records a person screens; an adjudicator who screens nothing has none.
-  const screensToo =
-    screeningStage("title_abstract") !== null || screeningStage("full_text") !== null;
+  const primaryLink =
+    "rounded-[4px] border border-petrol bg-petrol px-3 py-1.5 text-sm font-medium text-petrol-ink hover:brightness-110";
+  const secondaryLink = "rounded-[4px] px-3 py-1.5 text-sm text-petrol hover:bg-petrol-wash";
   const exits = (
     <>
+      {canOpenTable ? (
+        <Link to="/p/$projectId/screening/table" params={params} className={primaryLink}>
+          Review your decisions in the table
+        </Link>
+      ) : null}
       <Link
         to="/p/$projectId/progress"
         params={params}
-        className="rounded-[4px] border border-rule-strong bg-sheet px-3 py-1.5 text-sm hover:bg-sheet-2"
+        className={canOpenTable ? secondaryLink : primaryLink}
       >
         See the review&rsquo;s progress
       </Link>
-      {screensToo ? (
-        <Link
-          to="/p/$projectId/screening/table"
-          params={params}
-          className="rounded-[4px] border border-rule-strong bg-sheet px-3 py-1.5 text-sm hover:bg-sheet-2"
-        >
-          Review your decisions
-        </Link>
-      ) : null}
     </>
   );
 
@@ -125,7 +121,10 @@ export function AdjudicationQueue() {
   if (!first) {
     const scopeIds = [...new Set(adjudicatedStages.map((s) => s.scope_id))];
     const oneScope = scopeIds.length === 1 ? scopeIds[0] : undefined;
-    const showResolved = counts.some((c) => c?.metrics?.conflicts_resolved !== undefined);
+    const resolvedOf = (c: ScopeStatus | null | undefined) =>
+      c?.resolved_conflicts ?? c?.metrics?.conflicts_resolved ?? null;
+    const showResolved = counts.some((c) => resolvedOf(c) !== null);
+    const resolvedTotal = counts.reduce((sum, c) => sum + (resolvedOf(c) ?? 0), 0);
     return (
       <div className="grid h-full grid-rows-[auto_minmax(0,1fr)]">
         {/* The same strip as the screening queues: where this is. */}
@@ -140,9 +139,33 @@ export function AdjudicationQueue() {
           <EmptyState
             title="No conflicts assigned to you"
             testId="adjudication-empty"
+            figures={
+              showResolved && resolvedTotal > 0
+                ? [
+                    [
+                      "Conflicts resolved",
+                      <Link
+                        key="resolved"
+                        to={
+                          canOpenTable ? "/p/$projectId/screening/table" : "/p/$projectId/progress"
+                        }
+                        params={params}
+                        className="text-petrol underline decoration-petrol/40 underline-offset-2"
+                        data-testid="adjudication-resolved-link"
+                      >
+                        {resolvedTotal} {resolvedTotal === 1 ? "conflict" : "conflicts"} resolved
+                      </Link>,
+                    ],
+                  ]
+                : []
+            }
             actions={exits}
           >
-            <p>A record comes here when two screeners disagree.</p>
+            <p>
+              {showResolved && resolvedTotal > 0
+                ? `${resolvedTotal} ${resolvedTotal === 1 ? "conflict has" : "conflicts have"} been resolved, and none are open for you now.`
+                : "You have no open conflicts to adjudicate. A record comes here when two screeners disagree."}
+            </p>
             <table
               className="mt-6 w-full text-left text-md text-ink"
               data-testid="adjudication-stages"
@@ -166,6 +189,7 @@ export function AdjudicationQueue() {
               <tbody>
                 {adjudicatedStages.map((stage, i) => {
                   const status = counts[i];
+                  const resolved = resolvedOf(status);
                   return (
                     <tr key={`${stage.stage}-${stage.scope_id}`} className="border-b border-rule">
                       <td className="py-2 pr-6">{STAGE_LABEL[stage.stage]}</td>
@@ -178,9 +202,7 @@ export function AdjudicationQueue() {
                         {status?.conflicts ?? 0}
                       </td>
                       {showResolved ? (
-                        <td className="py-2 pr-6 text-right tabular-nums">
-                          {status?.metrics?.conflicts_resolved ?? "–"}
-                        </td>
+                        <td className="py-2 pr-6 text-right tabular-nums">{resolved ?? "–"}</td>
                       ) : null}
                       <td className="py-2 pl-6 text-right tabular-nums">
                         {status

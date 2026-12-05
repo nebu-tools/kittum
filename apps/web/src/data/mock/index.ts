@@ -130,6 +130,7 @@ const RECORDS = recordsJson.records.map((record, index) => {
       year: record.year,
       publication_types: record.publication_types,
       registry_ids: record.registry_ids,
+      authors: "authors" in record && Array.isArray(record.authors) ? record.authors : [],
       title_highlights: tag(record.title),
       sections,
     },
@@ -541,6 +542,15 @@ export const makeMockWorkbench = (
       call("other", "status", { scopeId, stage }, (): ScopeStatus => {
         const total = stage === "title_abstract" && scopeId === SCOPE_A ? RECORDS.length : 0;
         const open = pending(scopeId, stage).length;
+        const own: Record<string, number> = {};
+        if (stage === "title_abstract" && scopeId === SCOPE_A) {
+          for (const r of RECORDS) {
+            const it = itemOf(r.item.assignment_id);
+            if (it.state === "decided" && it.final) {
+              own[it.final.outcome] = (own[it.final.outcome] ?? 0) + 1;
+            }
+          }
+        }
         return {
           scope_id: scopeId,
           stage,
@@ -548,6 +558,9 @@ export const makeMockWorkbench = (
           screened: total - open,
           remaining: open,
           conflicts: null,
+          resolved_conflicts: null,
+          awaiting_pdf: stage === "full_text" ? 0 : null,
+          ...(Object.keys(own).length ? { own_outcomes: own } : {}),
           metrics: null,
         };
       }),

@@ -202,7 +202,7 @@ const screenQueue = async (
  */
 const screenFullTexts = async (page: Page) => {
   const heading = page.getByRole("complementary", { name: "Criteria" }).getByRole("heading");
-  const finished = page.getByRole("heading", { name: "Your available full-text queue is done" });
+  const finished = page.getByRole("heading", { name: "Your full-text queue is done" });
   const notice = page.getByTestId("fulltext-notice");
   const reveal = page.getByTestId("ai-reveal");
   const seen: Array<{ title: string; revealed: boolean }> = [];

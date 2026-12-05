@@ -9568,8 +9568,19 @@
       },
       "ScopeStatus": {
         "additionalProperties": false,
-        "description": "Progress of a scope and stage.\n\nA reviewer who screens or audits the stage sees only their own counts (`view == \"reviewer\"`,\nhidden items included, no conflicts, no metrics). An adjudicator of the stage sees the\nscreening progress and, as `conflicts`, the adjudications pending for them, without\nmetrics. Anyone else (the methods lead) sees the whole stage.",
+        "description": "Progress of a scope and stage.\n\nA reviewer who screens or audits the stage sees only their own counts (`view == \"reviewer\"`,\nhidden items included, no conflicts, no metrics). An adjudicator of the stage sees the\nscreening progress and, as `conflicts` and `resolved_conflicts`, the adjudications pending\nand settled, without metrics. Anyone else (the methods lead) sees the whole stage.",
         "properties": {
+          "awaiting_pdf": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Awaiting Pdf"
+          },
           "conflicts": {
             "anyOf": [
               {
@@ -9591,9 +9602,34 @@
               }
             ]
           },
+          "own_outcomes": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Own Outcomes"
+          },
           "remaining": {
             "title": "Remaining",
             "type": "integer"
+          },
+          "resolved_conflicts": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Conflicts"
           },
           "scope_id": {
             "title": "Scope Id",

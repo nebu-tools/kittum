@@ -193,7 +193,7 @@ test("one reason per full-text decision, the AI's reading after it, and a wrong 
   const heading = (page: Page) =>
     page.getByRole("complementary", { name: "Criteria" }).getByRole("heading", { level: 1 });
   const nextFullText = async (page: Page) => {
-    const finished = page.getByRole("heading", { name: "Your available full-text queue is done" });
+    const finished = page.getByRole("heading", { name: "Your full-text queue is done" });
     await expect(heading(page).or(finished)).toBeVisible({ timeout: 60_000 });
     return (await finished.isVisible()) ? null : ((await heading(page).textContent()) ?? "");
   };
@@ -242,9 +242,7 @@ test("one reason per full-text decision, the AI's reading after it, and a wrong 
         await expect(notice).toContainText("Excluded on 1 Population");
       }
       await expect(
-        heading(page).or(
-          page.getByRole("heading", { name: "Your available full-text queue is done" }),
-        ),
+        heading(page).or(page.getByRole("heading", { name: "Your full-text queue is done" })),
       ).not.toHaveText(title);
     }
     expect(seen.some((t) => t.startsWith(COHORT))).toBe(true);
@@ -286,9 +284,7 @@ test("one reason per full-text decision, the AI's reading after it, and a wrong 
       if (await reveal.isVisible()) await page.keyboard.press("Space");
       await expect(notice).toContainText("Excluded on 1 Population");
       await expect(
-        heading(page).or(
-          page.getByRole("heading", { name: "Your available full-text queue is done" }),
-        ),
+        heading(page).or(page.getByRole("heading", { name: "Your full-text queue is done" })),
       ).not.toHaveText(title);
     }
     expect(seen.some((t) => t.startsWith(COHORT))).toBe(false);

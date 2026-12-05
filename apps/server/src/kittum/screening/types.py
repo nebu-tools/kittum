@@ -625,8 +625,8 @@ class ScopeStatus(Record):
 
     A reviewer who screens or audits the stage sees only their own counts (`view == "reviewer"`,
     hidden items included, no conflicts, no metrics). An adjudicator of the stage sees the
-    screening progress and, as `conflicts`, the adjudications pending for them, without
-    metrics. Anyone else (the methods lead) sees the whole stage.
+    screening progress and, as `conflicts` and `resolved_conflicts`, the adjudications pending
+    and settled, without metrics. Anyone else (the methods lead) sees the whole stage.
     """
 
     scope_id: str
@@ -635,4 +635,11 @@ class ScopeStatus(Record):
     screened: int
     remaining: int
     conflicts: int | None
+    resolved_conflicts: int | None = None
+    """Conflicts resolved in this stage (for adjudicators and the lead)."""
+    awaiting_pdf: int | None = None
+    """Reports included at title and abstract that still have no full text attached (full text
+    only)."""
+    own_outcomes: dict[str, int] | None = Field(default=None, exclude_if=lambda v: v is None)
+    """The reviewer's own decided counts by outcome (e.g. include, exclude). Reviewer view only."""
     metrics: StageMetrics | None

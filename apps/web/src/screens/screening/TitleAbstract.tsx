@@ -36,6 +36,15 @@ export function TitleAbstractQueue() {
   const stage = screeningStage("title_abstract", scope);
   const scopeId = stage?.scope_id ?? null;
   const criteria = useMemo(() => criteriaFor("title_abstract", scopeId), [criteriaFor, scopeId]);
+  const fullTextOnly = useMemo(() => {
+    const taIds = new Set(criteria.map((c) => c.id));
+    return criteriaFor("full_text", scopeId)
+      .filter((c) => !taIds.has(c.id))
+      .map((c) => c.number)
+      .filter((n): n is number => n !== undefined)
+      .sort((a, b) => a - b);
+  }, [criteria, criteriaFor, scopeId]);
+  const fullTextNote = formatFullTextOnly(fullTextOnly);
   const caller = useMemo(
     () => ({ projectId: project.id, as: me.actor_id }),
     [project.id, me.actor_id],
@@ -49,8 +58,13 @@ export function TitleAbstractQueue() {
     after ?? null,
   );
   const [armed, setArmed] = useState(false);
-  // The criterion whose AI quote is lit up in the record (its rail row is hovered).
+  // The criterion whose AI quote is lit up in the record (its rail row or passing chip is hovered/focused).
   const [lit, setLit] = useState<string | null>(null);
+  // When the AI card folds passing criteria, the full list stays one key (e) or click away.
+  const [criteriaExpanded, setCriteriaExpanded] = useState<{
+    readonly assignmentId: string;
+    readonly openCriterion: string | null;
+  } | null>(null);
   // Working topics: the prompt the AI reads the record with, one key away (p). It belongs to the
   // record it was opened on, so a decision brings the next record up on its abstract.
   const [promptFor, setPromptFor] = useState<string | null>(null);
@@ -66,6 +80,11 @@ export function TitleAbstractQueue() {
     const next = typeof open === "function" ? open(promptOpen) : open;
     setPromptFor(next && current ? current.item.assignment_id : null);
   };
+  const showAllCriteria =
+    !current?.item.ai ||
+    Boolean(current.reveal) ||
+    armed ||
+    criteriaExpanded?.assignmentId === current.item.assignment_id;
   // The queue ran dry but records remain: the AI judge has not read them yet, or they joined
   // behind the place the queue was read from. Ask again, from the start.
   const waiting = queue.finished && status !== null && status.remaining > 0;
@@ -193,32 +212,22 @@ export function TitleAbstractQueue() {
         className={`grid min-h-0 ${
           current
             ? // The record and the rail side by side, centred, so the eye moves 800px, not 1300.
-              "mx-auto w-full max-w-[1472px] grid-cols-[minmax(0,1fr)_minmax(420px,38rem)] gap-4 p-4"
+              "mx-auto w-full max-w-[1472px] grid-cols-[minmax(0,1fr)_minmax(340px,36rem)] gap-4 p-3 lg:grid-cols-[minmax(0,1fr)_minmax(400px,38rem)] lg:p-4"
             : "grid-cols-1"
         }`}
       >
         <div
-          className={`relative min-h-0 ${current ? "overflow-hidden rounded-[6px] bg-raised shadow-raised" : ""}`}
+          className={`flex min-h-0 flex-col ${current ? "overflow-hidden rounded-[6px] bg-raised shadow-raised" : ""}`}
         >
-          {current && working && stage && promptOpen ? (
-            // The prompt lies over the record, which stays where it was underneath.
-            <div className="absolute inset-0 z-10 overflow-y-auto bg-raised">
-              <div className="px-7 py-5">
-                <ShowPrompt
-                  caller={caller}
-                  stageId={stage.stage_id}
-                  assignmentId={current.item.assignment_id}
-                  open
-                  onToggle={() => setPromptOpen(false)}
-                  criteria={criteria}
-                />
-              </div>
-            </div>
-          ) : null}
-          {/* One pane per record: a new record gets a new pane, which starts at its top. */}
+          {/* One pane per record: a new record gets a new pane, which starts at its top.
+              In prompt mode the record header and title stay visible above the prompt drawer. */}
           <div
             key={current?.item.assignment_id ?? "none"}
-            className={`h-full overflow-y-auto ${current ? "bg-raised" : "bg-paper"}`}
+            className={`overflow-y-auto ${current ? "bg-raised" : "bg-paper"} ${
+              current && working && stage && promptOpen
+                ? "max-h-[30%] flex-none border-b border-rule-strong"
+                : "min-h-0 flex-1"
+            }`}
             data-testid="record-scroll"
           >
             {current ? (
@@ -242,27 +251,28 @@ export function TitleAbstractQueue() {
               <p className="px-10 py-10 text-ink-3">Loading the queue.</p>
             )}
           </div>
+          {current && working && stage && promptOpen ? (
+            <div
+              className="min-h-0 flex-1 overflow-y-auto bg-sheet px-6 py-4"
+              data-testid="prompt-drawer"
+            >
+              <ShowPrompt
+                caller={caller}
+                stageId={stage.stage_id}
+                assignmentId={current.item.assignment_id}
+                open
+                onToggle={() => setPromptOpen(false)}
+                criteria={criteria}
+                closeLabel="Close prompt"
+              />
+            </div>
+          ) : null}
         </div>
         <aside
           hidden={!current}
           aria-label="Decide"
           className="flex min-h-0 flex-col overflow-y-auto rounded-[6px] bg-raised shadow-raised"
         >
-          {current && promptOpen ? (
-            <div className="flex items-center gap-3 px-5 pt-4 text-sm text-ink-2">
-              <span>Reading the AI&rsquo;s prompt for this record.</span>
-              <span className="ml-auto">
-                <Button
-                  kind="secondary"
-                  size="sm"
-                  keys={["p"]}
-                  onClick={() => setPromptOpen(false)}
-                >
-                  Back to the record
-                </Button>
-              </span>
-            </div>
-          ) : null}
           {current?.item.second_opinion ? (
             <SecondOpinionAsked
               asked={current.item.second_opinion}
@@ -277,10 +287,20 @@ export function TitleAbstractQueue() {
               labels={labels}
               marked={beforeQuote(current.item, criteria)?.criterion_id ?? null}
               others={false}
+              onLit={setLit}
+              onSelectCriterion={(id) =>
+                setCriteriaExpanded({
+                  assignmentId: current.item.assignment_id,
+                  openCriterion: id,
+                })
+              }
             />
           ) : null}
           {current && !current.reveal ? (
-            <div className="px-5 pt-4 pb-2">
+            <div
+              className="sticky top-0 bottom-0 z-10 border-b border-rule bg-raised px-5 py-3"
+              data-testid="your-decision"
+            >
               <h2 className="flex items-center text-xs font-semibold text-ink-2">
                 Your decision
                 <span className="ml-auto tracking-normal normal-case">
@@ -361,8 +381,9 @@ export function TitleAbstractQueue() {
               settled={current.settled}
             />
           ) : null}
-          {current ? (
+          {current && showAllCriteria ? (
             <CriteriaList
+              key={`${current.item.assignment_id}-${criteriaExpanded?.openCriterion ?? ""}`}
               criteria={criteria}
               labels={labels}
               ai={current.reveal ? null : (current.item.ai ?? null)}
@@ -371,7 +392,40 @@ export function TitleAbstractQueue() {
               armed={armed}
               decision={current.decision ?? null}
               revealed={current.reveal?.criterion_id ?? null}
+              initialOpen={
+                criteriaExpanded?.assignmentId === current.item.assignment_id
+                  ? criteriaExpanded.openCriterion
+                  : null
+              }
+              fullTextNote={fullTextNote}
+              onCollapse={
+                current.item.ai && !current.reveal && !armed
+                  ? () => setCriteriaExpanded(null)
+                  : undefined
+              }
             />
+          ) : current ? (
+            <div className="px-5 py-3 text-xs text-ink-2">
+              <button
+                type="button"
+                aria-expanded={false}
+                onClick={() =>
+                  setCriteriaExpanded({
+                    assignmentId: current.item.assignment_id,
+                    openCriterion: null,
+                  })
+                }
+                className="text-petrol hover:underline"
+              >
+                Show all criteria ({criteria.length})
+              </button>
+              <span className="ml-2 text-ink-3">or press e to exclude on a criterion</span>
+              {fullTextNote ? (
+                <p className="mt-1.5 text-ink-3" data-testid="full-text-only-note">
+                  {fullTextNote}
+                </p>
+              ) : null}
+            </div>
           ) : null}
           {current && working && stage && !promptOpen ? (
             <div className="mt-auto px-5 py-3 text-xs">
@@ -461,20 +515,37 @@ function RecordView({
       : "Protocol term";
   };
   const sections = orderSections(record.sections);
-  // One muted line: where and when it appeared, what it is, and its identifiers.
+  const authors = formatAuthors(record.authors);
+  // Muted header metadata: authors, where and when it appeared, what it is, and its identifiers.
   const meta = [
+    authors,
     // "Nicotine & tobacco research : official journal of the Society…" reads as its title.
     record.journal?.split(" : ")[0],
     record.year,
     publicationTypes(record.publication_types),
     ...record.registry_ids,
-    record.pmid ? `PMID ${record.pmid}` : record.doi ? `DOI ${record.doi}` : null,
+    record.pmid ? `PMID ${record.pmid}` : null,
+    record.doi ? `DOI ${record.doi}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const metaTitle = [
+    record.authors?.length ? record.authors.join(", ") : null,
+    record.journal,
+    record.year,
+    publicationTypes(record.publication_types),
+    ...record.registry_ids,
+    record.pmid ? `PMID ${record.pmid}` : null,
+    record.doi ? `DOI ${record.doi}` : null,
   ]
     .filter(Boolean)
     .join(" · ");
   return (
-    <article className="max-w-[880px] px-14 pt-8 pb-12" aria-label="Record">
-      <p className="truncate text-xs text-ink-3" title={meta} data-testid="record-meta">
+    <article
+      className="max-w-[880px] px-6 pt-6 pb-10 lg:px-12 lg:pt-8 lg:pb-12"
+      aria-label="Record"
+    >
+      <p className="text-xs leading-relaxed text-ink-3" title={metaTitle} data-testid="record-meta">
         {meta}
       </p>
       <h1
@@ -543,6 +614,9 @@ function CriteriaList({
   armed,
   decision,
   revealed,
+  initialOpen = null,
+  fullTextNote = null,
+  onCollapse,
 }: {
   criteria: ReadonlyArray<Criterion>;
   labels: Record<string, string>;
@@ -552,21 +626,38 @@ function CriteriaList({
   armed: boolean;
   decision: Decision | null;
   revealed: string | null;
+  initialOpen?: string | null;
+  fullTextNote?: string | null;
+  onCollapse?: (() => void) | undefined;
 }) {
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(initialOpen);
   return (
     <section aria-label="Criteria" className="px-5 py-4">
       <h2 className="flex items-baseline gap-2.5 text-xs font-semibold text-ink-2">
         {ai && !armed ? (
           <span
             className="w-6 cursor-help text-center underline decoration-dotted underline-offset-2"
-            title="The AI's reading of each criterion: a grey check passes, a question mark is unclear, a cross fails. Hover a criterion to light up its quote; click it for the wording and the AI's reasoning."
+            title="The AI's reading of each criterion: a grey check passes, a question mark is unclear, a cross fails. Hover or focus a criterion to highlight its quote; click it for the wording and the AI's reasoning."
           >
             AI
           </span>
         ) : null}
         <span>{armed ? "Exclude on which criterion?" : "Criteria"}</span>
+        {onCollapse ? (
+          <button
+            type="button"
+            onClick={onCollapse}
+            className="ml-auto font-normal text-petrol hover:underline"
+          >
+            Hide list
+          </button>
+        ) : null}
       </h2>
+      {ai && !armed ? (
+        <p className="mt-1 text-2xs text-ink-3">
+          Hover or focus a row to highlight its quote in the record.
+        </p>
+      ) : null}
       <ol className="mt-2 grid gap-1">
         {criteria.map((criterion) => {
           const chosen =
@@ -655,6 +746,11 @@ function CriteriaList({
           );
         })}
       </ol>
+      {fullTextNote ? (
+        <p className="mt-2.5 text-xs text-ink-3" data-testid="full-text-only-note">
+          {fullTextNote}
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -750,6 +846,7 @@ function DecisionNote({
 function Finished({ stats, status }: { stats: SessionStats; status: ScopeStatus | null }) {
   const { project } = useProject();
   const params = { projectId: project.id };
+  const decidedCount = status?.screened ?? 0;
   // Session figures only once the session has decided something.
   const session: ReadonlyArray<readonly [string, ReactNode]> = stats.decided
     ? [
@@ -762,17 +859,22 @@ function Finished({ stats, status }: { stats: SessionStats; status: ScopeStatus 
         ["Decisions changed after seeing an AI disagreement", stats.revealsFollowed],
       ]
     : [];
+  const splitFigures = outcomeSplit(status?.own_outcomes);
   return (
     <EmptyState
       title="Your title and abstract queue is done"
       testId="queue-finished"
-      figures={[["Records you decided in this stage", status ? status.screened : "–"], ...session]}
+      figures={[
+        ["Records you decided", status ? status.screened : "–"],
+        ...splitFigures,
+        ...session,
+      ]}
       actions={
         <>
           <Link
             to="/p/$projectId/screening/table"
             params={params}
-            className="rounded-[4px] bg-petrol px-3 py-1.5 text-sm font-medium text-petrol-ink hover:brightness-110"
+            className="rounded-[4px] border border-petrol bg-petrol px-3 py-1.5 text-sm font-medium text-petrol-ink hover:brightness-110"
           >
             Review your decisions in the table
           </Link>
@@ -786,10 +888,23 @@ function Finished({ stats, status }: { stats: SessionStats; status: ScopeStatus 
         </>
       }
     >
-      Every record assigned to you at title and abstract has a decision.
+      You decided {decidedCount} {decidedCount === 1 ? "record" : "records"} at title and abstract.
       {stats.decided ? " The session figures are only yours." : ""}
     </EmptyState>
   );
+}
+
+/** Own include/exclude split from the reviewer's status counts (stays blind to other reviewers). */
+function outcomeSplit(
+  outcomes: Readonly<Record<string, number>> | null | undefined,
+): ReadonlyArray<readonly [string, ReactNode]> {
+  if (!outcomes) return [];
+  const out: Array<readonly [string, ReactNode]> = [];
+  for (const outcome of ["include", "exclude", "unclear", "insufficient_information"] as const) {
+    const count = outcomes[outcome];
+    if (count) out.push([OUTCOMES[outcome].past, count]);
+  }
+  return out;
 }
 
 function Empty({ title, children }: { title: string; children: ReactNode }) {
@@ -806,3 +921,17 @@ const NOISE =
   /^(Journal Article|JOUR|Research Support|Comparative Study|Multicenter Study|English Abstract)/;
 const publicationTypes = (types: ReadonlyArray<string>) =>
   types.filter((t) => !NOISE.test(t)).join(", ") || "Journal article";
+
+const formatAuthors = (authors: ReadonlyArray<string> | undefined): string | null => {
+  if (!authors?.length) return null;
+  if (authors.length <= 3) return authors.join(", ");
+  return `${authors.slice(0, 3).join(", ")} et al.`;
+};
+
+const formatFullTextOnly = (numbers: ReadonlyArray<number>): string | null => {
+  if (numbers.length === 0) return null;
+  if (numbers.length === 1) return `Criterion ${numbers[0]} applies at full text only.`;
+  if (numbers.length === 2)
+    return `Criteria ${numbers[0]} and ${numbers[1]} apply at full text only.`;
+  return `Criteria ${numbers.slice(0, -1).join(", ")}, and ${numbers.at(-1)} apply at full text only.`;
+};

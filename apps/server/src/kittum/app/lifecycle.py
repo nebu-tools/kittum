@@ -612,6 +612,33 @@ def full_text(tx: Tx, project_id: Id, item_ref: str) -> FullText | None:
     return FullText(**row, page_count=document.page_count)
 
 
+def awaiting_pdf(
+    tx: Tx,
+    project_id: Id,
+    scope_id: str,
+    screening: Screening,
+    *,
+    topic_id: str | None = None,
+) -> int:
+    """Reports included at title and abstract for this scope that have no full text attached yet."""
+    try:
+        outcomes = screening.outcomes(tx, project_id, scope_id, "title_abstract", topic_id=topic_id)
+    except NotFoundError:
+        return 0
+    included = [ref for ref, outcome in outcomes.items() if outcome == "include"]
+    if not included:
+        return 0
+    attached = {
+        r["item_ref"]
+        for r in tx.execute(
+            "select item_ref from full_text where project_id = %s"
+            " and sentinel_outcome is null and item_ref = any(%s)",
+            (project_id, included),
+        ).fetchall()
+    }
+    return sum(1 for ref in included if ref not in attached)
+
+
 def full_text_records(
     tx: Tx, project_id: Id, scope_id: str, screening: Screening, artifacts: ArtifactStore
 ) -> list[ScreeningRecord]:
@@ -936,6 +963,14 @@ def progress(tx: Tx, project_id: Id, viewer_id: Id, screening: Screening) -> Pro
             )
         except NotAssigned:
             continue
+        if info.stage == "full_text":
+            status = status.model_copy(
+                update={
+                    "awaiting_pdf": awaiting_pdf(
+                        tx, project_id, info.scope_id, screening, topic_id=info.topic_id
+                    )
+                }
+            )
         outcomes = None
         if status.view == "lead" and lead:
             found = screening.outcomes(
@@ -978,6 +1013,7 @@ __all__ = [
     "attach_acquired_full_text",
     "attach_full_text",
     "attach_sentinel_full_text",
+    "awaiting_pdf",
     "check_extractable",
     "corpus_records",
     "create_project",

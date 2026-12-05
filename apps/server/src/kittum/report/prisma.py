@@ -623,12 +623,13 @@ def svg(
         )
     if notes:
         y += 4
+        note_chars = int((2 * _W + _GAP - 16) / (16 * 0.6))
         for note in notes:
-            for line in textwrap.wrap(note, _TITLE_CHARS, subsequent_indent="  "):
+            for line in textwrap.wrap(note, note_chars, subsequent_indent="  "):
                 indent = 8 * (len(line) - len(line.lstrip(" ")))
                 y += _LINE
                 body.append(
-                    f"<text class='note' x='{8 + indent}' y='{y - 4}' {_FONT} fill='#3e4c59'>"
+                    f"<text class='note' x='{left + indent}' y='{y - 4}' {_FONT} fill='#1f2933'>"
                     f"{_text(line.strip())}</text>"
                 )
             y += 6

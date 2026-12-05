@@ -20,6 +20,7 @@ export function ShowPrompt({
   open,
   onToggle,
   criteria,
+  closeLabel,
 }: {
   caller: Caller;
   stageId: string;
@@ -29,6 +30,8 @@ export function ShowPrompt({
   onToggle: () => void;
   /** The stage's criteria, to key the IDs the prompt uses to their numbers and names. */
   criteria?: ReadonlyArray<NumberedCriterion>;
+  /** Override the close button text (e.g. "Close prompt" in a drawer). */
+  closeLabel?: string;
 }) {
   const { workbench } = useRouteContext({ from: "/p/$projectId" });
   const target = assignmentId ?? itemRef ?? null;
@@ -86,10 +89,11 @@ export function ShowPrompt({
           ) : null}
           <button
             type="button"
-            className="rounded-[4px] px-2.5 py-1 text-xs text-petrol hover:bg-petrol-wash"
+            className="rounded-[4px] px-2.5 py-1 text-xs font-medium text-petrol hover:bg-petrol-wash"
             onClick={onToggle}
           >
-            {open ? "Hide the prompt" : "Show the prompt"} <span className="text-ink-3">(p)</span>
+            {open ? (closeLabel ?? "Hide the prompt") : "Show the prompt"}{" "}
+            <span className="font-normal text-ink-3">(p)</span>
           </button>
         </span>
       </div>

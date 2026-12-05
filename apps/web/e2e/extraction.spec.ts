@@ -64,7 +64,7 @@ const fieldIndex = async (page: Page, projectId: string, runId: string, as: stri
  * population, each on the first protocol-term mention adopted as evidence. */
 const screenFullTexts = async (page: Page) => {
   const heading = page.getByRole("complementary", { name: "Criteria" }).getByRole("heading");
-  const finished = page.getByRole("heading", { name: "Your available full-text queue is done" });
+  const finished = page.getByRole("heading", { name: "Your full-text queue is done" });
   const notice = page.getByTestId("fulltext-notice");
   const reveal = page.getByTestId("ai-reveal");
   for (;;) {

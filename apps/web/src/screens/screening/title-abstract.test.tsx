@@ -246,4 +246,14 @@ describe("title and abstract queue", () => {
       "asg-ta-20375404",
     ]);
   });
+
+  test("shows DOI beside PMID in the record header and keeps Your decision pinned", async () => {
+    const app = mount(QUEUE);
+    unmount = app.unmount;
+    await expectTitle("ClarIDHy");
+    const meta = page.getByTestId("record-meta");
+    await expect.element(meta).toMatchTextContent("PMID 32416072");
+    await expect.element(meta).toMatchTextContent("DOI 10.1016/S1470-2045(20)30157-1");
+    await expect.element(page.getByTestId("your-decision")).toBeVisible();
+  });
 });

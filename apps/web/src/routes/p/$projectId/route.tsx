@@ -123,13 +123,15 @@ function ProjectLayout() {
 
 function Layout({ state, onSwitch }: { state: ProjectState; onSwitch: () => void }) {
   const navigate = useNavigate();
-  const { seesLeadData } = derive(state);
+  const { seesLeadData, canOpenTable } = derive(state);
   const isLead = state.me.roles.includes("lead");
-  const nav = NAV.filter(
-    (n) =>
+  const nav = NAV.filter((n) => {
+    if (n.section === "screening/table") return canOpenTable;
+    return (
       (!n.lead || seesLeadData) &&
-      (isLead || !n.roles || n.roles.some((r) => state.me.roles.includes(r))),
-  );
+      (isLead || !n.roles || n.roles.some((r) => state.me.roles.includes(r)))
+    );
+  });
   const groups = new Set(nav.map((n) => n.group)).size;
   const [chord, setChord] = useState(false);
   const [help, setHelp] = useState(false);

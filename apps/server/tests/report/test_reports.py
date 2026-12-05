@@ -186,15 +186,18 @@ def test_prisma_flow_reconciles_by_hand_with_screening_and_the_corpus(
     assert part("warning") == []
     words = " ".join(" ".join((t or "").split()) for t in texts)
     topic = world.protocol.version.protocol.search_topics[0]
-    number = [c.id for c in topic.criteria].index("COMP-CONTROL") + 1
-    assert f"  {number} Comparator not met: n = 1" in texts
-    # A criterion with its own exclusion reason prints it as a paper words it, in place of its
-    # number and short name.
+    assert "  Wrong comparator: n = 1" in texts
+    # A criterion with its own exclusion reason prints it as a paper words it, in place of the
+    # derived fallback; one with a short label derives a clean paper-ready reason from it.
     stored = review.protocol
     assert stored is not None
     own = "Follow-up shorter than six months"
     criteria = tuple(
-        c.model_copy(update={"exclusion_reason": own}) if c.id == "FOLLOWUP" else c
+        c.model_copy(update={"exclusion_reason": own})
+        if c.id == "FOLLOWUP"
+        else c.model_copy(update={"short_label": "Placebo control"})
+        if c.id == "COMP-CONTROL"
+        else c
         for c in topic.criteria
     )
     document = stored.version.protocol.model_copy(
@@ -210,9 +213,12 @@ def test_prisma_flow_reconciles_by_hand_with_screening_and_the_corpus(
     lines = prisma_svg(f, "PRISMA", reasons=exclusion_reasons(reworded, "TRIALS"))
     shown = " ".join(" ".join((t.text or "").split()) for t in ET.fromstring(lines).iter())
     assert f"{own}: n = 1" in shown
-    assert f"{number} Comparator not met: n = 1" in shown
+    assert "Not placebo control: n = 1" in shown
     ai = f.ai_title_abstract.excluded_with_ai_involvement
     assert f"  With AI involvement*: n = {ai}" in texts
+    note_els = [t for t in svg.iter("{http://www.w3.org/2000/svg}text") if t.get("class") == "note"]
+    assert note_els and all(t.get("fill") == "#1f2933" for t in note_els)
+    assert all(float(t.get("x") or 0) >= 60 for t in note_els)
     notes = " ".join(part("note"))
     assert "* With AI involvement: people excluded the record, and the AI also proposed it" in notes
     assert "'" not in " ".join(t or "" for t in texts)  # typographic apostrophes in a figure

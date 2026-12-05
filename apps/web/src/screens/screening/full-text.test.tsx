@@ -169,7 +169,10 @@ describe("full-text screening", () => {
     ]);
     expect(app.workbench.decisions).toHaveLength(0);
     await expect
-      .element(page.getByRole("heading", { name: "Your available full-text queue is done" }))
+      .element(page.getByRole("heading", { name: "Your full-text queue is done" }))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("link", { name: "Review your decisions in the table" }))
       .toBeVisible();
   });
 

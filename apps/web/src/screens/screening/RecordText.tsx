@@ -188,6 +188,18 @@ export const placeQuote = (title: string, text: string, span: QuoteSpan | null |
 const METHODS = /method|design|participants|patients and/i;
 const TRAILING = /funding|registration|translation|impact and/i;
 
+/** Calm sentence case for ALL-CAPS abstract section labels (e.g. "AIMS AND METHODS" -> "Aims and
+ * methods"). Mixed-case labels stay as they came; abstract text and quote offsets are never
+ * touched. */
+const formatSectionLabel = (label: string): string => {
+  const trimmed = label.trim();
+  if (!trimmed) return label;
+  if (/[A-Z]/.test(trimmed) && !/[a-z]/.test(trimmed)) {
+    return trimmed[0]! + trimmed.slice(1).toLowerCase();
+  }
+  return trimmed;
+};
+
 /** Structured-abstract sections in reading order for screening: methods first, funding last. */
 export const orderSections = (sections: ReadonlyArray<readonly [string, number, number]>) => {
   const rank = (label: string) => (METHODS.test(label) ? 0 : TRAILING.test(label) ? 2 : 1);
@@ -195,7 +207,7 @@ export const orderSections = (sections: ReadonlyArray<readonly [string, number, 
     .map((section, index) => ({ section, index }))
     .sort((a, b) => rank(a.section[0]) - rank(b.section[0]) || a.index - b.index)
     .map(({ section }) => ({
-      label: section[0],
+      label: formatSectionLabel(section[0]),
       start: section[1],
       end: section[2],
       trailing: rank(section[0]) === 2,

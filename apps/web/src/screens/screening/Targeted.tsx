@@ -105,7 +105,8 @@ export function otherQuotes(
 }
 
 /** The AI's proposal before the decision, in a stage that reveals `before`: the verdict and the
- * one reading that motivates it, with the other criteria one click away. */
+ * one reading that motivates it, with the passing criteria folded into one compact line and the
+ * other criteria one click away. */
 export function AiBefore({
   ai,
   criteria,
@@ -113,6 +114,8 @@ export function AiBefore({
   marked,
   heading = "The AI\u2019s reading, shown before you decide",
   others = true,
+  onLit,
+  onSelectCriterion,
 }: {
   ai: Ai;
   criteria: ReadonlyArray<Criterion>;
@@ -123,11 +126,25 @@ export function AiBefore({
   heading?: string;
   /** The other criteria, one click away. Off where the screen lists them itself. */
   others?: boolean;
+  /** Hovering or focusing a passing criterion highlights its verified quote in the record. */
+  onLit?: (criterionId: string | null) => void;
+  /** Clicking a passing criterion opens its full reading in the criteria list. */
+  onSelectCriterion?: (criterionId: string) => void;
 }) {
   const [all, setAll] = useState(false);
   const main = decisive(ai, criteria);
   const name = main ? criterionName(main.criterion_id, criteria, labels) : null;
   const rest = ai.criteria.filter((c) => c.criterion_id !== main?.criterion_id);
+  const passing = rest
+    .filter((c) => c.status === "met")
+    .map((c) => ({
+      verdict: c,
+      number: numberOf(criteria, c.criterion_id),
+      label: criterionName(c.criterion_id, criteria, labels).label,
+      hasQuote: Boolean(ai.quote_spans[c.criterion_id]),
+    }))
+    .sort((a, b) => (a.number ?? 99) - (b.number ?? 99));
+  const otherNonPassing = rest.filter((c) => c.status !== "met");
   const count = (status: string) => rest.filter((c) => c.status === status).length;
   const summary = [
     count("met") ? `${count("met")} met` : null,
@@ -144,7 +161,7 @@ export function AiBefore({
     >
       <h2 className="text-xs font-semibold text-ink-2">{heading}</h2>
       {/* One finding, said once: the deciding criterion and its status, the AI's reason, its
-          quote. The criteria that pass are the list below, not repeated here. */}
+          quote, and the passing criteria folded into one compact line below. */}
       <p className="mt-1.5 text-md font-semibold" data-testid="ai-verdict">
         <Status
           term={
@@ -200,6 +217,56 @@ export function AiBefore({
           No criterion fails, and the record quotes nothing that clearly meets one.
         </p>
       )}
+      {!others && (passing.length > 0 || otherNonPassing.length > 0) ? (
+        <div
+          className="mt-2.5 border-t border-rule pt-2 text-xs text-ink-2"
+          data-testid="ai-passing-summary"
+        >
+          {passing.length > 0 ? (
+            <p className="flex flex-wrap items-baseline gap-x-1 gap-y-0.5">
+              {passing.map((p, i) => (
+                <span key={p.verdict.criterion_id} className="inline-flex items-baseline">
+                  <button
+                    type="button"
+                    title={`${p.number ?? ""} ${p.label}: passes${p.hasQuote ? " (hover or focus to highlight its quote)" : ""}`.trim()}
+                    onMouseEnter={() => onLit?.(p.verdict.criterion_id)}
+                    onMouseLeave={() => onLit?.(null)}
+                    onFocus={() => onLit?.(p.verdict.criterion_id)}
+                    onBlur={() => onLit?.(null)}
+                    onClick={() => onSelectCriterion?.(p.verdict.criterion_id)}
+                    className="rounded-[2px] px-0.5 font-medium text-ink underline decoration-rule-strong decoration-dotted underline-offset-2 hover:bg-sheet hover:text-petrol focus-visible:bg-sheet focus-visible:text-petrol focus-visible:outline-2 focus-visible:outline-petrol"
+                  >
+                    {p.number ?? p.label}
+                  </button>
+                  {i < passing.length - 1 ? <span className="text-ink-3">,</span> : null}
+                </span>
+              ))}{" "}
+              <span>{passing.length === 1 ? "passes" : "pass"}</span>
+              {otherNonPassing.length > 0 ? (
+                <span className="text-ink-3">
+                  {" "}
+                  ·{" "}
+                  {[
+                    otherNonPassing.filter((c) => c.status === "unclear").length
+                      ? `${otherNonPassing.filter((c) => c.status === "unclear").length} unclear`
+                      : null,
+                    otherNonPassing.filter((c) => c.status === "not_met").length
+                      ? `${otherNonPassing.filter((c) => c.status === "not_met").length} not met`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(", ")}
+                </span>
+              ) : null}
+            </p>
+          ) : null}
+          {passing.some((p) => p.hasQuote) ? (
+            <p className="mt-0.5 text-2xs text-ink-3">
+              Hover or focus a number to highlight its quote in the record.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       {others && rest.length ? (
         <p className="mt-2 flex flex-wrap items-baseline gap-x-2 text-xs text-ink-3">
           <span>Other criteria: {summary}.</span>

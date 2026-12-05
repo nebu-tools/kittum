@@ -112,6 +112,14 @@ function compute(state: ProjectState) {
   const adjudicatedStages = state.project.stages.filter((s) =>
     s.adjudicators.includes(me.actor_id),
   );
+  /** Matches the server's `screening_table` permission rule: a screener or auditor of any stage,
+   * or a methods lead who sees lead data (before stages open, reviewers/auditors/leads). */
+  const canOpenTable =
+    seesLeadData ||
+    state.project.stages.some(
+      (s) => s.screeners.includes(me.actor_id) || s.auditor_id === me.actor_id,
+    ) ||
+    (state.project.stages.length === 0 && (has("reviewer") || has("auditor") || has("lead")));
   // A question's short label where the protocol gives one; the full question otherwise.
   const questions = state.protocol?.protocol.questions ?? [];
   const scopeLabel = (scopeId: string) =>
@@ -142,6 +150,7 @@ function compute(state: ProjectState) {
     scopes,
     has,
     seesLeadData,
+    canOpenTable,
     screeningStage,
     adjudicatedStages,
     scopeLabel,

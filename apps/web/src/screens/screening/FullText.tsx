@@ -17,7 +17,6 @@ import type {
   Outcome,
   Reveal,
   ScopeStatus,
-  TableDecision,
 } from "../../data/schema.ts";
 import { run, WorkbenchError } from "../../data/workbench.ts";
 import { Button } from "../../ui/Button.tsx";
@@ -32,7 +31,7 @@ import { AiReading } from "./AiReading.tsx";
 import type { CriterionName } from "./AiReading.tsx";
 import { Mentions, useEvidence } from "./evidence.tsx";
 import { AiBefore, AskSecondOpinion, SecondOpinionAsked } from "./Targeted.tsx";
-import { byKey, keyOf, numberOf, numbered } from "./criteria.ts";
+import { byKey, keyOf, numberOf } from "./criteria.ts";
 
 const VERDICT_KEYS: Record<string, CriterionStatus> = { y: "met", n: "not_met", "?": "unclear" };
 /** Outcomes that name one criterion: the key, then the criterion's number. */
@@ -44,10 +43,8 @@ const ON_A_CRITERION: Record<string, "exclude" | "insufficient_information"> = {
 /** The reviewer's full-text queue, one report at a time. */
 export function FullTextQueue() {
   const { workbench } = useRouteContext({ from: "/p/$projectId" });
-  const { project, me, labels, screeningStage, scopeLabel, has, criteriaFor } = useProject();
+  const { project, me, labels, screeningStage, scopeLabel, has } = useProject();
   const scopeId = screeningStage("full_text")?.scope_id ?? null;
-  // The finished queue's own work: this person's full-text decisions, by outcome and reason.
-  const [mine, setMine] = useState<ReadonlyArray<TableDecision> | null>(null);
   const titleAbstract = screeningStage("title_abstract")?.scope_id ?? null;
   // Title and abstract records still waiting for this person: the next queue to offer.
   const [waitingElsewhere, setWaitingElsewhere] = useState(0);
@@ -105,31 +102,6 @@ export function FullTextQueue() {
   }, [assignment, titleAbstract, workbench, project.id, me.actor_id]);
 
   useEffect(() => {
-    if (assignment !== null || !scopeId) return;
-    let live = true;
-    void run(
-      workbench.screeningTable({
-        projectId: project.id,
-        as: me.actor_id,
-        scopeId,
-        stage: "full_text",
-      }),
-    ).then(
-      (table) =>
-        live &&
-        setMine(
-          table.rows.flatMap((r) =>
-            r.decisions.filter((d) => d.reviewer_id === me.actor_id && d.outcome),
-          ),
-        ),
-      () => live && setMine(null),
-    );
-    return () => {
-      live = false;
-    };
-  }, [assignment, scopeId, workbench, project.id, me.actor_id]);
-
-  useEffect(() => {
     if (assignment !== null || unread === 0) return;
     const timer = window.setTimeout(() => setPoll((n) => n + 1), 3000);
     return () => window.clearTimeout(timer);
@@ -139,18 +111,14 @@ export function FullTextQueue() {
   const scopeFull = scopeId ? scopeLabel(scopeId) : "";
   const next = (
     <>
+      <Link to="/p/$projectId/screening/table" params={params} className={PRIMARY}>
+        Review your decisions in the table
+      </Link>
       {waitingElsewhere > 0 ? (
-        <Link to="/p/$projectId/screening/title-abstract" params={params} className={PRIMARY}>
+        <Link to="/p/$projectId/screening/title-abstract" params={params} className={SECONDARY}>
           Start title and abstract ({waitingElsewhere} waiting)
         </Link>
       ) : null}
-      <Link
-        to="/p/$projectId/screening/table"
-        params={params}
-        className={waitingElsewhere > 0 ? SECONDARY : PRIMARY}
-      >
-        Review your decisions
-      </Link>
       <Link
         to="/p/$projectId/progress"
         params={params}
@@ -200,19 +168,24 @@ export function FullTextQueue() {
       </EmptyState>
     );
   } else if (assignment === null) {
+    const decidedCount = status?.screened ?? 0;
+    const awaitingPdf = status?.awaiting_pdf ?? 0;
     body = (
       <EmptyState
-        title="Your available full-text queue is done"
+        title="Your full-text queue is done"
         testId="fulltext-finished"
         figures={[
           ["Full texts you decided", status?.screened ?? "–"],
-          ...decidedFigures(mine, criteriaFor("full_text", scopeId)),
+          ...decidedFigures(status?.own_outcomes),
+          ...(awaitingPdf > 0 ? [["Reports still waiting for a PDF", awaitingPdf] as const] : []),
           ...(done > 0 ? [["Decided in this session", done] as const] : []),
         ]}
         actions={next}
       >
-        You have decided every full text that is ready for you. A report still waiting for its PDF
-        joins your queue once the PDF is in.
+        You decided {decidedCount} {decidedCount === 1 ? "full text" : "full texts"}.
+        {awaitingPdf > 0
+          ? ` ${awaitingPdf} ${awaitingPdf === 1 ? "report is" : "reports are"} still waiting for a PDF and will join your queue once attached.`
+          : " A report still waiting for its PDF joins your queue once the PDF is in."}
       </EmptyState>
     );
   } else {
@@ -256,25 +229,15 @@ export const shortQuestion = (question: string, length = 64) => {
   return `${(word > 20 ? cut.slice(0, word) : plain.slice(0, length)).replace(/[\s,:;]+$/, "")}…`;
 };
 
-/** "Included 4" and "Excluded 5: 3 on 1 Population, 2 on 4 Study type", from the decisions. */
+/** Own include/exclude split from the reviewer's status counts (stays blind to other reviewers). */
 const decidedFigures = (
-  decisions: ReadonlyArray<TableDecision> | null,
-  criteria: ReadonlyArray<Criterion>,
+  outcomes: Readonly<Record<string, number>> | null | undefined,
 ): ReadonlyArray<readonly [string, ReactNode]> => {
-  if (!decisions?.length) return [];
+  if (!outcomes) return [];
   const out: Array<readonly [string, ReactNode]> = [];
   for (const outcome of ["include", "exclude", "insufficient_information", "unclear"] as const) {
-    const these = decisions.filter((d) => d.outcome === outcome);
-    if (!these.length) continue;
-    const reasons = new Map<string, number>();
-    for (const d of these)
-      if (d.reason_criterion_id)
-        reasons.set(d.reason_criterion_id, (reasons.get(d.reason_criterion_id) ?? 0) + 1);
-    const why = [...reasons]
-      .toSorted((a, b) => b[1] - a[1])
-      .map(([id, n]) => `${n} on ${numbered(criteria, id)}`)
-      .join(", ");
-    out.push([OUTCOMES[outcome].past, `${these.length}${why ? `: ${why}` : ""}`]);
+    const count = outcomes[outcome];
+    if (count) out.push([OUTCOMES[outcome].past, count]);
   }
   return out;
 };
