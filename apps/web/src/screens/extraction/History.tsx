@@ -78,6 +78,7 @@ export function ValueHistory({
     anchors,
     valueOf: (f) => (f === field && ownValue !== null ? ownValue : shownValue(f)),
     text,
+    acceptance: acceptance ?? null,
     acceptanceAnchor: acceptance?.anchor_id,
     extraQuotes: edited ? [edited.quote] : [],
   });

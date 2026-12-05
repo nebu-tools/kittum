@@ -50,4 +50,41 @@ describe("estimateFacts", () => {
     expect(facts.label).toBe("Adjusted odds ratio");
     expect(facts.interval).toBe("95% CI 1.10 to 1.83");
   });
+
+  test("treats current acceptance metadata (including nulls) as authoritative after correction", () => {
+    const f = {
+      key: { endpoint: "abstinence", arm: "comp", timepoint: "m6" },
+      labels: { endpoint: "Abstinence" },
+      spec: { quantity: "odds_ratio", description: "Odds ratio" },
+      proposals: [
+        {
+          value: "1.42",
+          quote: "Adjusted OR 1.42 (95% CI 1.10-1.83)",
+          anchor_ids: [],
+          adjustment: "adjusted",
+          interval: { kind: "ci", level: "95%", lower: "1.10", upper: "1.83" },
+        },
+      ],
+      acceptance: {
+        id: "old",
+        adjustment: "adjusted",
+        interval: { kind: "ci", level: "95%", lower: "1.10", upper: "1.83" },
+      },
+    } as unknown as ReviewField;
+    const corrected = {
+      id: "new",
+      adjustment: null,
+      interval: null,
+    } as unknown as ReviewField["acceptance"];
+    const facts = estimateFacts({
+      field: f,
+      fields: [f],
+      anchors: new Map(),
+      valueOf: () => "1.42",
+      acceptance: corrected,
+    });
+    expect(facts.adjustment).toBeNull();
+    expect(facts.label).toBe("Odds ratio");
+    expect(facts.interval).toBeNull();
+  });
 });

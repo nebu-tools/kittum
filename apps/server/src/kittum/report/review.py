@@ -60,7 +60,7 @@ from kittum.search import SearchExecution, get_execution
 from kittum.stats import Stratum, elusion_estimate
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Mapping, Sequence
 
     from kittum.db import Tx
     from kittum.ledger import AuditEvent, Ledger
@@ -664,12 +664,16 @@ def _stages(tx: Tx, project_id: Id, events: list[AuditEvent]) -> Iterable[StageR
     seq_of = {e.event_id: e.seq for e in events}
     states = conflict_states((e.type, e.payload, e.event_id) for e in events)
     extra = rescreens(events)
+    resets: dict[str, list[tuple[int, str]]] = defaultdict(list)
+    for e in events:
+        if e.type == ITEM_RESET:
+            resets[e.payload["stage_id"]].append((e.seq, e.payload["item_ref"]))
     stages = tx.execute(
         "select * from screening_stage where project_id = %s order by opened_at, id", (project_id,)
     ).fetchall()
     for stage in stages:
         if stage["opened_event_id"] in seq_of:
-            yield _stage(tx, stage, seq_of, states, extra)
+            yield _stage(tx, stage, seq_of, states, extra, resets.get(str(stage["id"]), ()))
 
 
 def _includes_by_own_reading(criteria: list[dict[str, Any]], flags: list[str]) -> bool:
@@ -686,6 +690,7 @@ def _stage(
     seq_of: Mapping[Id, int],
     states: Mapping[str, dict[str, Any]],
     extra: Mapping[tuple[str, str], Rescreen],
+    resets: Sequence[tuple[int, str]] = (),
 ) -> StageResult:
     stage_id = stage["id"]
     # An item withdrawn as the wrong document by the cutoff is no longer part of the stage: its
@@ -757,8 +762,9 @@ def _stage(
         else:
             final[a["id"]] = decision
 
-    # Every reading through the cutoff, oldest first: a re-judge's reading replaces the one
-    # before it, and the replaced one still counts for the version it was read under.
+    # Every reading through the cutoff, oldest first, interleaved with item resets: a re-judge's
+    # reading replaces the one before it (keeping the old one in `read_under` for its protocol
+    # version), and a PDF-replacement reset clears the item's active reading until re-judged.
     logged = sorted(
         (
             r
@@ -771,11 +777,20 @@ def _stage(
         ),
         key=lambda r: seq_of[r["event_id"]],
     )
+    reading_timeline: list[tuple[int, str, Any]] = [
+        (seq_of[r["event_id"]], "reading", r) for r in logged
+    ]
+    for reset_seq, reset_ref in resets:
+        if reset_ref in refs:
+            reading_timeline.append((reset_seq, "reset", reset_ref))
     readings: dict[str, dict[str, Any]] = {}
     read_under: dict[str, set[str]] = defaultdict(set)
-    for r in logged:
-        readings[r["item_ref"]] = r
-        read_under[r["protocol_hash"]].add(r["item_ref"])
+    for _seq, kind, entry in sorted(reading_timeline, key=lambda item: item[0]):
+        if kind == "reset":
+            readings.pop(entry, None)
+        else:
+            readings[entry["item_ref"]] = entry
+            read_under[entry["protocol_hash"]].add(entry["item_ref"])
     adjudications = {
         j["conflict_id"]: j
         for j in tx.execute(

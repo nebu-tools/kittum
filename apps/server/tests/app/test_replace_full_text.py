@@ -19,7 +19,7 @@ from kittum.app.demo import DATA, PDFS, PROTOCOL, demo_judge
 from kittum.core import new_id
 from kittum.ledger import PostgresLedger
 from kittum.models import ModelRegistry
-from kittum.runs import PostgresJobQueue, PostgresReceipts, Worker
+from kittum.runs import CommandRejected, PostgresJobQueue, PostgresReceipts, Worker
 from kittum.settings import Settings
 from kittum.storage import MemoryStore
 from tests.documents.conftest import savepoint_db
@@ -657,6 +657,11 @@ def test_in_flight_judge_for_old_pdf_cannot_overwrite_replaced_pdf_reading(pg: T
         raw_output_hash="a" * 64,
     )
 
+    # Capture cutoff before replacement (after A has been judged once).
+    cutoff_before = ok(client.get(f"/api/projects/{pid}/audit/as-of", headers=env["lead_hdr"]))[
+        "cutoff_seq"
+    ]
+
     # Replace A -> B (bumps text_generation to 2 and clears current AI reading).
     ok(
         client.post(
@@ -684,6 +689,25 @@ def test_in_flight_judge_for_old_pdf_cannot_overwrite_replaced_pdf_reading(pg: T
             (stage_id, ref),
         ).fetchone()
     assert reading_after_stale is None
+
+    # Between replacement and re-judging, report replay clears the item's AI reading while
+    # preserving the earlier cutoff's reading.
+    from kittum.report import load_review
+
+    with ctx.db.transaction() as tx:
+        rev_before = load_review(tx, pid, cutoff_seq=cutoff_before, store=ctx.artifacts)
+        item_before = next(
+            i for s in rev_before.stages if s.id == stage_id for i in s.items if i.item_ref == ref
+        )
+        assert item_before.ai_reading_event_id is not None
+
+        rev_between = load_review(tx, pid, store=ctx.artifacts)
+        item_between = next(
+            i for s in rev_between.stages if s.id == stage_id for i in s.items if i.item_ref == ref
+        )
+        assert item_between.ai_excludes is None
+        assert item_between.ai_reading_event_id is None
+        assert item_between.ai_raw_output_hash is None
 
     # Now judge PDF B (generation 2) and publish B's verdict -> attaches cleanly!
     with ctx.db.transaction() as tx:
@@ -726,6 +750,14 @@ def test_in_flight_judge_for_old_pdf_cannot_overwrite_replaced_pdf_reading(pg: T
     assert reading_after_b["excludes"] is False
     assert reading_after_b["raw_output_hash"].strip() == "b" * 64
     assert reading_after_b["text_generation"] == 2
+
+    with ctx.db.transaction() as tx:
+        rev_after = load_review(tx, pid, store=ctx.artifacts)
+        item_after = next(
+            i for s in rev_after.stages if s.id == stage_id for i in s.items if i.item_ref == ref
+        )
+        assert item_after.ai_excludes is False
+        assert (item_after.ai_raw_output_hash or "").strip() == "b" * 64
 
 
 def test_replace_full_text_invalidates_extraction_and_appraisals_and_bundle_verifies(
@@ -812,18 +844,20 @@ endpoints:
         field_a = rev_a.fields[0]
         quote_a = "120 participants randomized"
         start_a = rev_a.layer.text.index(quote_a)
+        acc_a_cmd = new_id()
+        acc_a_req = AcceptRequest(
+            command_id=acc_a_cmd,
+            project_id=pid,
+            field_id=field_a.id,
+            reviewer_id=lead,
+            path="janus",
+            source_viewed_ms=1500,
+            edit=Edit(value="120", start=start_a, end=start_a + len(quote_a), quote=quote_a),
+        )
         acc_a = accept(
             tx,
             commands,
-            AcceptRequest(
-                command_id=new_id(),
-                project_id=pid,
-                field_id=field_a.id,
-                reviewer_id=lead,
-                path="janus",
-                source_viewed_ms=1500,
-                edit=Edit(value="120", start=start_a, end=start_a + len(quote_a), quote=quote_a),
-            ),
+            acc_a_req,
             artifacts=ctx.artifacts,
             clock=ctx.clock,
         )
@@ -862,6 +896,8 @@ endpoints:
     new_doc_id = replaced["full_text"]["document_id"]
 
     # Old extraction acceptance is no longer active in assertions/exports, while history is kept.
+    # A new accept on the replaced PDF's obsolete run is rejected, while retrying the original
+    # receipt still returns the original recorded acceptance without side effects.
     with ctx.db.transaction() as tx:
         assert assertions(tx, pid) == []
         rev_after = review(tx, pid, run.id, artifacts=ctx.artifacts)
@@ -869,6 +905,36 @@ endpoints:
         assert len(rev_after.fields[0].acceptance_history) == 1
         assert rev_after.fields[0].acceptance_history[0].active is False
         assert "Wrong PDF" in (rev_after.fields[0].acceptance_history[0].reopen_reason or "")
+        with pytest.raises(CommandRejected, match="replaced or detached PDF"):
+            accept(
+                tx,
+                commands,
+                AcceptRequest(
+                    command_id=new_id(),
+                    project_id=pid,
+                    field_id=field_a.id,
+                    reviewer_id=lead,
+                    path="janus",
+                    source_viewed_ms=1500,
+                    edit=Edit(
+                        value="120",
+                        start=start_a,
+                        end=start_a + len(quote_a),
+                        quote=quote_a,
+                    ),
+                ),
+                artifacts=ctx.artifacts,
+                clock=ctx.clock,
+            )
+        retried_a = accept(
+            tx,
+            commands,
+            acc_a_req,
+            artifacts=ctx.artifacts,
+            clock=ctx.clock,
+        )
+        assert retried_a.id == acc_a.id
+        assert assertions(tx, pid) == []
         # Active appraisals are empty now, while cutoff_before still sees A's appraisal!
         assert list_appraisals(tx, pid) == []
         assert len(list_appraisals(tx, pid, cutoff_seq=cutoff_before)) == 1

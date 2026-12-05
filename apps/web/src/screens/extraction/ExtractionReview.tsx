@@ -849,6 +849,7 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
                           anchors,
                           valueOf: valueNow,
                           text: review.layer.text,
+                          acceptance: s ? s.acceptance : f.acceptance,
                           acceptanceAnchor: s?.acceptance?.anchor_id,
                           extraQuotes: s?.edited ? [s.edited.quote] : [],
                         })}

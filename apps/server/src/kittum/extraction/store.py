@@ -707,6 +707,7 @@ class _Field(Record):
     recheck: bool
     accepted: bool
     active_acceptance_id: Id | None = None
+    run_obsolete: bool = False
     proposals: dict[str, Proposal]
 
 
@@ -714,8 +715,37 @@ def _load_field(tx: Tx, project_id: Id, field_id: Id) -> _Field:
     row = tx.execute(
         "select f.*,"
         " (select a.id from extraction_acceptance a where a.field_id = f.id and a.active limit 1)"
-        " as active_acceptance_id"
-        " from extraction_field f where f.id = %s and f.project_id = %s for update",
+        " as active_acceptance_id,"
+        " ("
+        "   exists ("
+        "     select 1 from full_text ft"
+        "     where ft.project_id = r.project_id"
+        "       and ft.item_ref = r.report_id::text"
+        "       and ft.document_id <> r.document_id"
+        "   )"
+        "   or ("
+        "     not exists ("
+        "       select 1 from full_text ft"
+        "       where ft.project_id = r.project_id"
+        "         and ft.item_ref = r.report_id::text"
+        "     )"
+        "     and ("
+        "       exists ("
+        "         select 1 from full_text_replacement fr"
+        "         where fr.project_id = r.project_id"
+        "           and fr.item_ref = r.report_id::text"
+        "       )"
+        "       or exists ("
+        "         select 1 from full_text_detachment fd"
+        "         where fd.project_id = r.project_id"
+        "           and fd.item_ref = r.report_id::text"
+        "       )"
+        "     )"
+        "   )"
+        " ) as run_obsolete"
+        " from extraction_field f"
+        " join extraction_run r on r.id = f.run_id"
+        " where f.id = %s and f.project_id = %s for update of f",
         (field_id, project_id),
     ).fetchone()
     if row is None:
@@ -739,6 +769,7 @@ def _load_field(tx: Tx, project_id: Id, field_id: Id) -> _Field:
         recheck=row["recheck"],
         accepted=row["active_acceptance_id"] is not None,
         active_acceptance_id=row["active_acceptance_id"],
+        run_obsolete=bool(row["run_obsolete"]),
         proposals=proposals,
     )
 
@@ -918,6 +949,10 @@ def accept(
         command: Command, state: tuple[_Field, Anchor | None, str | None]
     ) -> Decision[list[_Accepted]]:
         field, anchor, problem = state
+        if field.run_obsolete:
+            raise CommandRejected(
+                f"field {field.id} belongs to an extraction run for a replaced or detached PDF"
+            )
         if request.source_viewed_ms < MIN_SOURCE_VIEW_MS:
             raise CommandRejected(
                 f"the source was on screen for {request.source_viewed_ms} ms; view it first"
@@ -1091,6 +1126,10 @@ def group_accept(
         for field in fields:
             if field.run_id != request.run_id:
                 raise CommandRejected(f"field {field.id} is not in run {request.run_id}")
+            if field.run_obsolete:
+                raise CommandRejected(
+                    f"field {field.id} belongs to an extraction run for a replaced or detached PDF"
+                )
             if field.gate != "group_accept":
                 raise CommandRejected(
                     f"field {field.id} ({field.spec.policy}, {field.gate}) cannot be accepted as a"

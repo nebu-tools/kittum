@@ -265,6 +265,7 @@ export const estimateFacts = ({
   anchors,
   valueOf,
   text,
+  acceptance,
   acceptanceAnchor,
   extraQuotes = [],
 }: {
@@ -274,6 +275,8 @@ export const estimateFacts = ({
   valueOf: (f: ReviewField) => string | null;
   /** The layer's text, to read the value's table column. */
   text?: string | undefined;
+  /** The field's current acceptance when held in local state; overrides `field.acceptance`. */
+  acceptance?: ReviewField["acceptance"] | undefined;
   /** The anchor the accepted value came from: its source decides. */
   acceptanceAnchor?: string | null | undefined;
   /** Spans not anchored yet, such as an edit in progress. */
@@ -288,9 +291,68 @@ export const estimateFacts = ({
     intervalFrom: null,
   };
   if (!ESTIMATES.has(field.spec.quantity)) return none;
+  const activeAcceptance = acceptance !== undefined ? acceptance : field.acceptance;
   const value = valueOf(field);
-  // The value's own sources only: what the accepted value came from, else the readings of the
-  // same value. Another path's reading may sit in another column (the unadjusted estimate).
+  const formatStructuredInterval = (
+    structuredInterval: NonNullable<NonNullable<ReviewField["acceptance"]>["interval"]>,
+  ) => {
+    const kindLabel =
+      structuredInterval.kind === "cri"
+        ? "CrI"
+        : structuredInterval.kind === "pi"
+          ? "PI"
+          : structuredInterval.kind === "iqr"
+            ? "IQR"
+            : structuredInterval.kind === "range"
+              ? "range"
+              : "CI";
+    const prefix = structuredInterval.level
+      ? `${structuredInterval.level} ${kindLabel}`
+      : kindLabel;
+    return `${prefix} ${structuredInterval.lower ?? "–"} to ${structuredInterval.upper ?? "–"}`;
+  };
+
+  // Once a value has been accepted, its recorded adjustment and interval are authoritative
+  // (including explicit nulls after a correction whose new quote has no interval or adjustment).
+  if (activeAcceptance) {
+    const adjustment: "adjusted" | "unadjusted" | null = activeAcceptance.adjustment ?? null;
+    const adjustmentFrom: string | null = adjustment ? "the accepted value" : null;
+    const label =
+      adjustment && !/adjusted|crude/i.test(base)
+        ? `${adjustment === "adjusted" ? "Adjusted" : "Unadjusted"} ${base[0]!.toLowerCase()}${base.slice(1)}`
+        : base;
+    if (
+      activeAcceptance.interval &&
+      (activeAcceptance.interval.lower || activeAcceptance.interval.upper)
+    ) {
+      return {
+        label,
+        adjustment,
+        adjustmentFrom,
+        interval: formatStructuredInterval(activeAcceptance.interval),
+        intervalFrom: "fields",
+      };
+    }
+    const sibling = (quantity: string) =>
+      fields.find((f) => f.spec.quantity === quantity && sameCell(f, field));
+    const lower = sibling("ci_lower");
+    const upper = sibling("ci_upper");
+    if (lower || upper) {
+      const lo = lower ? valueOf(lower) : null;
+      const hi = upper ? valueOf(upper) : null;
+      return {
+        label,
+        adjustment,
+        adjustmentFrom,
+        interval: `95% CI ${lo ?? "–"} to ${hi ?? "–"}`,
+        intervalFrom: "fields",
+      };
+    }
+    return { ...none, label, adjustment, adjustmentFrom };
+  }
+
+  // The value's own sources only: the readings of the same value. Another path's reading may
+  // sit in another column (the unadjusted estimate).
   const primary = [
     ...(acceptanceAnchor ? [acceptanceAnchor] : []),
     ...field.proposals.filter((p) => !value || p.value === value).flatMap((p) => p.anchor_ids),
@@ -311,17 +373,15 @@ export const estimateFacts = ({
   const sources = spans.filter(Boolean);
 
   let adjustment: "adjusted" | "unadjusted" | null =
-    field.acceptance?.adjustment ??
     field.proposals.find((p) => !value || p.value === value)?.adjustment ??
     field.spec.adjustment ??
     readAdjustment(field.spec.description);
-  let adjustmentFrom: string | null = field.acceptance?.adjustment
-    ? "the accepted value"
-    : field.proposals.find((p) => !value || p.value === value)?.adjustment
-      ? "the extracted proposal"
-      : field.spec.adjustment || readAdjustment(field.spec.description)
-        ? "the extraction schema"
-        : null;
+  let adjustmentFrom: string | null = field.proposals.find((p) => !value || p.value === value)
+    ?.adjustment
+    ? "the extracted proposal"
+    : field.spec.adjustment || readAdjustment(field.spec.description)
+      ? "the extraction schema"
+      : null;
   if (!adjustment) {
     const span = sources.find((x) => readAdjustment(x));
     if (span) {
@@ -335,28 +395,13 @@ export const estimateFacts = ({
       : base;
 
   const structuredInterval =
-    field.acceptance?.interval ??
-    field.proposals.find((p) => !value || p.value === value)?.interval ??
-    null;
+    field.proposals.find((p) => !value || p.value === value)?.interval ?? null;
   if (structuredInterval && (structuredInterval.lower || structuredInterval.upper)) {
-    const kindLabel =
-      structuredInterval.kind === "cri"
-        ? "CrI"
-        : structuredInterval.kind === "pi"
-          ? "PI"
-          : structuredInterval.kind === "iqr"
-            ? "IQR"
-            : structuredInterval.kind === "range"
-              ? "range"
-              : "CI";
-    const prefix = structuredInterval.level
-      ? `${structuredInterval.level} ${kindLabel}`
-      : kindLabel;
     return {
       label,
       adjustment,
       adjustmentFrom,
-      interval: `${prefix} ${structuredInterval.lower ?? "–"} to ${structuredInterval.upper ?? "–"}`,
+      interval: formatStructuredInterval(structuredInterval),
       intervalFrom: "fields",
     };
   }
