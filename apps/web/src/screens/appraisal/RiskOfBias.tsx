@@ -90,6 +90,10 @@ const COLUMNS =
 function AppraisalList({ onOpen }: { onOpen: (appraisalId: string) => void }) {
   const { workbench } = useRouteContext({ from: "/p/$projectId" });
   const { project, me, labels } = useProject();
+  const people = useMemo(
+    () => new Map(project.members.map((m) => [m.actor_id, m.display_name])),
+    [project.members],
+  );
   const caller = useMemo(() => ({ projectId: project.id, as: me.actor_id }), [project, me]);
   const [reports, setReports] = useState<ReadonlyArray<AppraisableReport> | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -218,10 +222,6 @@ function AppraisalList({ onOpen }: { onOpen: (appraisalId: string) => void }) {
 
   // Where each report's rows start in the list j and k move through.
   const starts = (reports ?? []).map((r) => rows.findIndex((x) => x.report === r));
-  const people = useMemo(
-    () => new Map(project.members.map((m) => [m.actor_id, m.display_name])),
-    [project.members],
-  );
   return (
     <>
       <Page kind="data" title="Risk of bias" summary={summary}>
