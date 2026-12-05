@@ -1084,6 +1084,8 @@ create table extraction_proposal (
     path text not null check (path in ('janus', 'llm')),
     value text,
     unit text,
+    adjustment text check (adjustment in ('adjusted', 'unadjusted')),
+    interval jsonb,
     status text not null check (status in ('extracted', 'missing', 'ambiguous', 'invalid', 'error')),
     message text,
     quote text,
@@ -1096,7 +1098,7 @@ create table extraction_proposal (
 
 create table extraction_acceptance (
     id uuid primary key,
-    field_id uuid not null unique references extraction_field (id),
+    field_id uuid not null references extraction_field (id),
     run_id uuid not null references extraction_run (id),
     project_id uuid not null references project (id),
     key_hash char(64) not null,
@@ -1105,14 +1107,26 @@ create table extraction_acceptance (
     grouped boolean not null,
     value text,
     unit text,
+    adjustment text check (adjustment in ('adjusted', 'unadjusted')),
+    interval jsonb,
+    reason text,
     anchor_id uuid not null references anchor (id),
     reviewer_id uuid not null,
     source_viewed_ms integer not null check (source_viewed_ms >= 0),
     recheck boolean not null,
     accepted_at timestamptz not null,
-    event_seq bigint not null
+    event_seq bigint not null,
+    active boolean not null default true,
+    superseded_at timestamptz,
+    superseded_seq bigint,
+    reopened_at timestamptz,
+    reopened_by uuid,
+    reopened_seq bigint,
+    reopen_reason text
 );
 
+create unique index extraction_acceptance_active on extraction_acceptance (field_id) where active;
+create index extraction_acceptance_by_field on extraction_acceptance (field_id, event_seq);
 create index extraction_acceptance_by_key on extraction_acceptance (project_id, key_hash, event_seq);
 
 -- ---------------------------------------------------------------------------------------------

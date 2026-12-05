@@ -43,6 +43,7 @@ from kittum.extraction.janus_path import JANUS_VERSION
 from kittum.extraction.llm_path import AgentConfig
 from kittum.extraction.model import (
     Acceptance,
+    Adjustment,
     Agreement,
     Assertion,
     FieldSpec,
@@ -51,6 +52,7 @@ from kittum.extraction.model import (
     Proposal,
     SemanticKey,
     ValidatorResult,
+    ValueInterval,
 )
 from kittum.extraction.numbers import printed_in, well_formed
 from kittum.extraction.schema import ExtractionSchema, Kind
@@ -67,6 +69,7 @@ if TYPE_CHECKING:
 RUN_REQUESTED = "extraction.run_requested"
 PROPOSALS_RECORDED = "extraction.proposals_recorded"
 VALUE_ACCEPTED = "extraction.value_accepted"
+VALUE_REOPENED = "extraction.value_reopened"
 JOB_KIND = "extraction.run"
 MIN_SOURCE_VIEW_MS = 400  # the workbench's own floor before Enter accepts
 
@@ -105,6 +108,9 @@ class Edit(Record):
     start: int = Field(ge=0)
     end: int = Field(gt=0)
     quote: str
+    reason: str | None = None
+    adjustment: Adjustment | None = None
+    interval: ValueInterval | None = None
 
 
 class AcceptRequest(Record):
@@ -115,8 +121,19 @@ class AcceptRequest(Record):
     path: Path
     source_viewed_ms: int = Field(ge=0)
     edit: Edit | None = None
+    reason: str | None = None
+    adjustment: Adjustment | None = None
+    interval: ValueInterval | None = None
     # The reviewer confirmed the value against the source although a validator failed on it.
     override_failed_checks: bool = False
+
+
+class ReopenRequest(Record):
+    command_id: Id
+    project_id: Id
+    field_id: Id
+    reviewer_id: Id
+    reason: str = Field(min_length=1, max_length=2000)
 
 
 class GroupAcceptRequest(Record):
@@ -172,6 +189,7 @@ class ReviewField(Record):
     second_extractor: bool
     recheck: bool
     acceptance: Acceptance | None
+    acceptance_history: list[Acceptance] = Field(default_factory=list)
 
 
 class PageSize(Record):
@@ -350,7 +368,7 @@ def list_runs(tx: Tx, project_id: Id) -> list[RunListing]:
     rows = tx.execute(
         "select r.*, j.status as job_status,"
         " (select count(*) from extraction_field f where f.run_id = r.id) as n_fields,"
-        " (select count(*) from extraction_acceptance a where a.run_id = r.id) as n_accepted"
+        " (select count(*) from extraction_acceptance a where a.run_id = r.id and a.active) as n_accepted"
         " from extraction_run r"
         " left join job j on j.stage_key = 'extraction.run:' || r.id::text"
         " where r.project_id = %s order by r.created_at desc, r.id desc",
@@ -511,9 +529,10 @@ def record_proposals(
                 if p is None:
                     continue
                 tx.execute(
-                    "insert into extraction_proposal (id, field_id, run_id, path, value, unit, status,"
-                    " message, quote, anchor_ids, validators, recorded_seq)"
-                    " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    "insert into extraction_proposal (id, field_id, run_id, path, value, unit,"
+                    " adjustment, interval, status, message, quote, anchor_ids, validators,"
+                    " recorded_seq)"
+                    " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (
                         new_id(),
                         field_id,
@@ -521,6 +540,8 @@ def record_proposals(
                         path,
                         p.value,
                         p.unit,
+                        p.adjustment,
+                        Jsonb(_payload(p.interval)) if p.interval else None,
                         p.status,
                         p.message,
                         p.quote,
@@ -559,6 +580,8 @@ def _proposal(key: SemanticKey, row: dict[str, Any]) -> Proposal:
         validators=tuple(ValidatorResult.model_validate(v) for v in row["validators"]),
         message=row["message"],
         quote=row["quote"],
+        adjustment=row.get("adjustment"),
+        interval=ValueInterval.model_validate(row["interval"]) if row.get("interval") else None,
     )
 
 
@@ -573,17 +596,28 @@ def _acceptance(row: dict[str, Any], key: SemanticKey) -> Acceptance:
         group=row["grouped"],
         value=row["value"],
         unit=row["unit"],
+        adjustment=row.get("adjustment"),
+        interval=ValueInterval.model_validate(row["interval"]) if row.get("interval") else None,
+        reason=row.get("reason"),
         anchor_id=row["anchor_id"],
         reviewer_id=row["reviewer_id"],
         source_viewed_ms=row["source_viewed_ms"],
         accepted_at=row["accepted_at"],
         recheck=row["recheck"],
         event_seq=row["event_seq"],
+        active=row.get("active", True),
+        superseded_at=row.get("superseded_at"),
+        superseded_seq=row.get("superseded_seq"),
+        reopened_at=row.get("reopened_at"),
+        reopened_by=row.get("reopened_by"),
+        reopened_seq=row.get("reopened_seq"),
+        reopen_reason=row.get("reopen_reason"),
     )
 
 
 def list_fields(tx: Tx, project_id: Id, run_id: Id) -> list[ReviewField]:
-    """The run's fields in schema order, each with both paths' proposals and any acceptance."""
+    """The run's fields in schema order, each with both paths' proposals, active acceptance, and
+    full acceptance history."""
     rows = tx.execute(
         "select * from extraction_field where run_id = %s and project_id = %s order by ordinal",
         (run_id, project_id),
@@ -593,16 +627,21 @@ def list_fields(tx: Tx, project_id: Id, run_id: Id) -> list[ReviewField]:
         "select * from extraction_proposal where run_id = %s order by path", (run_id,)
     ).fetchall():
         proposals.setdefault(p["field_id"], []).append(p)
-    accepted = {
-        a["field_id"]: a
-        for a in tx.execute(
-            "select * from extraction_acceptance where run_id = %s", (run_id,)
-        ).fetchall()
-    }
+    history_by_field: dict[Id, list[dict[str, Any]]] = {}
+    active_by_field: dict[Id, dict[str, Any]] = {}
+    for a in tx.execute(
+        "select * from extraction_acceptance where run_id = %s order by event_seq asc, id asc",
+        (run_id,),
+    ).fetchall():
+        history_by_field.setdefault(a["field_id"], []).append(a)
+        if a["active"]:
+            active_by_field[a["field_id"]] = a
     out = []
     for row in rows:
         key = SemanticKey.model_validate(row["key"])
-        acceptance = _acceptance(accepted[row["id"]], key) if row["id"] in accepted else None
+        active_row = active_by_field.get(row["id"])
+        acceptance = _acceptance(active_row, key) if active_row is not None else None
+        history = [_acceptance(a, key) for a in history_by_field.get(row["id"], ())]
         out.append(
             ReviewField(
                 id=row["id"],
@@ -616,6 +655,7 @@ def list_fields(tx: Tx, project_id: Id, run_id: Id) -> list[ReviewField]:
                 second_extractor=row["second_extractor"],
                 recheck=row["recheck"],
                 acceptance=acceptance,
+                acceptance_history=history,
             )
         )
     return out
@@ -632,6 +672,7 @@ def review(tx: Tx, project_id: Id, run_id: Id, *, artifacts: Any) -> ExtractionR
     anchor_ids = sorted(
         {a for f in fields for p in f.proposals for a in p.anchor_ids}
         | {f.acceptance.anchor_id for f in fields if f.acceptance}
+        | {h.anchor_id for f in fields for h in f.acceptance_history}
     )
     return ExtractionReview(
         run=run,
@@ -664,12 +705,15 @@ class _Field(Record):
     gate: Gate
     recheck: bool
     accepted: bool
+    active_acceptance_id: Id | None = None
     proposals: dict[str, Proposal]
 
 
 def _load_field(tx: Tx, project_id: Id, field_id: Id) -> _Field:
     row = tx.execute(
-        "select f.*, exists (select 1 from extraction_acceptance a where a.field_id = f.id) as accepted"
+        "select f.*,"
+        " (select a.id from extraction_acceptance a where a.field_id = f.id and a.active limit 1)"
+        " as active_acceptance_id"
         " from extraction_field f where f.id = %s and f.project_id = %s for update",
         (field_id, project_id),
     ).fetchone()
@@ -692,7 +736,8 @@ def _load_field(tx: Tx, project_id: Id, field_id: Id) -> _Field:
         kind=row["kind"],
         gate=row["gate"],
         recheck=row["recheck"],
-        accepted=row["accepted"],
+        accepted=row["active_acceptance_id"] is not None,
+        active_acceptance_id=row["active_acceptance_id"],
         proposals=proposals,
     )
 
@@ -706,37 +751,55 @@ class _Accepted(Record):
     group: bool
     value: str | None
     unit: str | None
+    adjustment: Adjustment | None = None
+    interval: ValueInterval | None = None
+    reason: str | None = None
+    supersedes_acceptance_id: Id | None = None
     anchor_id: Id
     new_anchor: Anchor | None = None  # an edit's span, saved with the acceptance
     failed_checks: tuple[str, ...] = ()  # validators that failed on the accepted proposal
 
 
 def _event(command: Command, a: _Accepted, viewed_ms: int) -> EventDraft:
+    payload: dict[str, Any] = {
+        "run_id": str(a.field.run_id),
+        "field_id": str(a.field.id),
+        "key": _payload(a.field.key),
+        "key_hash": a.field.key_hash,
+        "policy": a.field.spec.policy,
+        "path": a.path,
+        "edited": a.edited,
+        "group": a.group,
+        "value": a.value,
+        "unit": a.unit,
+        "adjustment": a.adjustment,
+        "interval": _payload(a.interval) if a.interval else None,
+        "anchor_id": str(a.anchor_id),
+        "source_viewed_ms": viewed_ms,
+        "recheck": a.field.recheck and a.group,
+        "failed_checks": list(a.failed_checks),
+    }
+    if a.reason is not None:
+        payload["reason"] = a.reason
+    if a.supersedes_acceptance_id is not None:
+        payload["supersedes_acceptance_id"] = str(a.supersedes_acceptance_id)
     return EventDraft(
         project_id=command.project_id,
         type=VALUE_ACCEPTED,
         schema_version=1,
         actor_id=command.actor_id,
-        payload={
-            "run_id": str(a.field.run_id),
-            "field_id": str(a.field.id),
-            "key": _payload(a.field.key),
-            "key_hash": a.field.key_hash,
-            "policy": a.field.spec.policy,
-            "path": a.path,
-            "edited": a.edited,
-            "group": a.group,
-            "value": a.value,
-            "unit": a.unit,
-            "anchor_id": str(a.anchor_id),
-            "source_viewed_ms": viewed_ms,
-            "recheck": a.field.recheck and a.group,
-            "failed_checks": list(a.failed_checks),
-        },
+        payload=payload,
     )
 
 
-def _accepted_proposal(field: _Field, path: Path, *, override_failed_checks: bool) -> _Accepted:
+def _accepted_proposal(
+    field: _Field,
+    path: Path,
+    *,
+    override_failed_checks: bool,
+    adjustment: Adjustment | None = None,
+    interval: ValueInterval | None = None,
+) -> _Accepted:
     proposal = field.proposals.get(path)
     if proposal is None:
         raise CommandRejected(f"field {field.id} has no {path} proposal")
@@ -759,6 +822,10 @@ def _accepted_proposal(field: _Field, path: Path, *, override_failed_checks: boo
         group=False,
         value=proposal.value,
         unit=proposal.unit,
+        adjustment=adjustment
+        if adjustment is not None
+        else (proposal.adjustment or field.spec.adjustment),
+        interval=interval if interval is not None else proposal.interval,
         anchor_id=proposal.anchor_ids[0],
         failed_checks=failed,
     )
@@ -772,14 +839,22 @@ def _write_acceptances(
     viewed_ms: int,
     clock: Clock,
 ) -> None:
+    now = clock.now()
     for a, event in zip(accepted, events, strict=True):
         if a.new_anchor is not None:
             save_anchor(tx, a.new_anchor)
+        if a.supersedes_acceptance_id is not None:
+            tx.execute(
+                "update extraction_acceptance set active = false, superseded_at = %s,"
+                " superseded_seq = %s where id = %s",
+                (now, event.seq, a.supersedes_acceptance_id),
+            )
         tx.execute(
             "insert into extraction_acceptance (id, field_id, run_id, project_id, key_hash, path,"
-            " edited, grouped, value, unit, anchor_id, reviewer_id, source_viewed_ms, recheck,"
-            " accepted_at, event_seq)"
-            " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            " edited, grouped, value, unit, adjustment, interval, reason, anchor_id, reviewer_id,"
+            " source_viewed_ms, recheck, accepted_at, event_seq, active)"
+            " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
+            " %s, true)",
             (
                 new_id(),
                 a.field.id,
@@ -791,11 +866,14 @@ def _write_acceptances(
                 a.group,
                 a.value,
                 a.unit,
+                a.adjustment,
+                Jsonb(_payload(a.interval)) if a.interval else None,
+                a.reason,
                 a.anchor_id,
                 reviewer,
                 viewed_ms,
                 a.field.recheck and a.group,
-                clock.now(),
+                now,
                 event.seq,
             ),
         )
@@ -805,10 +883,11 @@ def accept(
     tx: Tx, commands: Commands, request: AcceptRequest, *, artifacts: Any, clock: Clock
 ) -> Acceptance:
     """Accept one field after the reviewer viewed its source: a path's value as it stands, or with
-    `edit`, the reviewer's own value and span. Raises `CommandRejected` with the reason if the
-    value cannot be accepted (not extracted, no single anchor, already accepted, source not viewed,
-    a failed validator the reviewer did not override, or an edit whose span does not hold its
-    value)."""
+    `edit`, the reviewer's own value and span.
+
+    An edit on an already-accepted field supersedes the prior acceptance (keeping it in history)
+    and requires a non-empty `reason`. Raises `CommandRejected` with the reason if the value
+    cannot be accepted."""
     command = Command(
         command_id=request.command_id,
         project_id=request.project_id,
@@ -838,17 +917,25 @@ def accept(
         command: Command, state: tuple[_Field, Anchor | None, str | None]
     ) -> Decision[list[_Accepted]]:
         field, anchor, problem = state
-        if field.accepted:
-            raise CommandRejected(f"field {field.id} is already accepted")
         if request.source_viewed_ms < MIN_SOURCE_VIEW_MS:
             raise CommandRejected(
                 f"the source was on screen for {request.source_viewed_ms} ms; view it first"
             )
         if request.edit is None:
+            if field.accepted:
+                raise CommandRejected(f"field {field.id} is already accepted")
             accepted = _accepted_proposal(
-                field, request.path, override_failed_checks=request.override_failed_checks
+                field,
+                request.path,
+                override_failed_checks=request.override_failed_checks,
+                adjustment=request.adjustment,
+                interval=request.interval,
             )
         else:
+            raw_reason = request.edit.reason if request.edit.reason is not None else request.reason
+            clean_reason = (raw_reason or "").strip() or None
+            if field.accepted and clean_reason is None:
+                raise CommandRejected("Correcting an accepted value requires a reason.")
             if problem is not None or anchor is None:
                 raise CommandRejected(problem or "an edit needs a source span")
             value = request.edit.value
@@ -860,6 +947,28 @@ def accept(
                 if problem is not None:
                     raise CommandRejected(problem)
                 value = printed
+            base_proposal = field.proposals.get(request.path)
+            adj = (
+                request.edit.adjustment
+                if request.edit.adjustment is not None
+                else (
+                    request.adjustment
+                    if request.adjustment is not None
+                    else (
+                        (base_proposal.adjustment if base_proposal else None)
+                        or field.spec.adjustment
+                    )
+                )
+            )
+            iv = (
+                request.edit.interval
+                if request.edit.interval is not None
+                else (
+                    request.interval
+                    if request.interval is not None
+                    else (base_proposal.interval if base_proposal else None)
+                )
+            )
             accepted = _Accepted(
                 field=field,
                 path=request.path,
@@ -867,6 +976,10 @@ def accept(
                 group=False,
                 value=value,
                 unit=field.spec.unit if value is not None else None,
+                adjustment=adj,
+                interval=iv,
+                reason=clean_reason,
+                supersedes_acceptance_id=field.active_acceptance_id if field.accepted else None,
                 anchor_id=anchor.id,
                 new_anchor=anchor,
             )
@@ -882,6 +995,71 @@ def accept(
 
     commands.execute(tx, command, decide, load=load, apply=apply)
     return _acceptance_of(tx, request.field_id)
+
+
+def reopen(tx: Tx, commands: Commands, request: ReopenRequest, *, clock: Clock) -> Acceptance:
+    """Reopen an accepted field with a reason. The prior acceptance stays in history as inactive,
+    and the field returns to open review."""
+    clean_reason = request.reason.strip()
+    command = Command(
+        command_id=request.command_id,
+        project_id=request.project_id,
+        type="extraction.reopen",
+        actor_id=request.reviewer_id,
+        payload={
+            "project_id": str(request.project_id),
+            "field_id": str(request.field_id),
+            "reviewer_id": str(request.reviewer_id),
+            "reason": clean_reason,
+        },
+    )
+
+    def load(tx: Tx, _command: Command) -> _Field:
+        return _load_field(tx, request.project_id, request.field_id)
+
+    def decide(command: Command, field: _Field) -> Decision[Id]:
+        if not clean_reason:
+            raise CommandRejected("Reopening an accepted value requires a reason.")
+        if field.active_acceptance_id is None:
+            raise CommandRejected(f"field {field.id} is not currently accepted")
+        return Decision(
+            events=(
+                EventDraft(
+                    project_id=command.project_id,
+                    type=VALUE_REOPENED,
+                    schema_version=1,
+                    actor_id=command.actor_id,
+                    payload={
+                        "run_id": str(field.run_id),
+                        "field_id": str(field.id),
+                        "acceptance_id": str(field.active_acceptance_id),
+                        "key": _payload(field.key),
+                        "key_hash": field.key_hash,
+                        "reason": clean_reason,
+                    },
+                ),
+            ),
+            changes=field.active_acceptance_id,
+        )
+
+    def apply(tx: Tx, decision: Decision[Id], events: tuple[AuditEvent, ...]) -> None:
+        assert decision.changes is not None
+        tx.execute(
+            "update extraction_acceptance set active = false, reopened_at = %s,"
+            " reopened_by = %s, reopened_seq = %s, reopen_reason = %s where id = %s",
+            (clock.now(), request.reviewer_id, events[0].seq, clean_reason, decision.changes),
+        )
+
+    commands.execute(tx, command, decide, load=load, apply=apply)
+    row = tx.execute(
+        "select a.*, f.key from extraction_acceptance a join extraction_field f on f.id = a.field_id"
+        " where a.field_id = %s and a.reopened_seq is not null"
+        " order by a.reopened_seq desc, a.event_seq desc limit 1",
+        (request.field_id,),
+    ).fetchone()
+    if row is None:
+        raise NotFoundError(f"reopened acceptance of field {request.field_id}")
+    return _acceptance(row, SemanticKey.model_validate(row["key"]))
 
 
 def group_accept(
@@ -945,7 +1123,7 @@ def group_accept(
 def _acceptance_of(tx: Tx, field_id: Id) -> Acceptance:
     row = tx.execute(
         "select a.*, f.key from extraction_acceptance a join extraction_field f on f.id = a.field_id"
-        " where a.field_id = %s",
+        " where a.field_id = %s and a.active",
         (field_id,),
     ).fetchone()
     if row is None:
@@ -954,14 +1132,15 @@ def _acceptance_of(tx: Tx, field_id: Id) -> Acceptance:
 
 
 def assertions(tx: Tx, project_id: Id) -> list[Assertion]:
-    """The accepted values of a project: per semantic key, the latest acceptance in ledger order."""
+    """The accepted values of a project: per semantic key, the latest active acceptance in ledger
+    order."""
     rows = tx.execute(
         "select distinct on (a.key_hash) a.*, f.key, f.spec, r.layer_id, d.artifact_hash"
         " from extraction_acceptance a"
         " join extraction_field f on f.id = a.field_id"
         " join extraction_run r on r.id = a.run_id"
         " join document d on d.id = r.document_id"
-        " where a.project_id = %s order by a.key_hash, a.event_seq desc",
+        " where a.project_id = %s and a.active order by a.key_hash, a.event_seq desc",
         (project_id,),
     ).fetchall()
     out = [
@@ -969,6 +1148,8 @@ def assertions(tx: Tx, project_id: Id) -> list[Assertion]:
             key=SemanticKey.model_validate(r["key"]),
             value=r["value"],
             unit=r["unit"],
+            adjustment=r.get("adjustment"),
+            interval=ValueInterval.model_validate(r["interval"]) if r.get("interval") else None,
             policy=FieldSpec.model_validate(r["spec"]).policy,
             anchor_id=r["anchor_id"],
             acceptance_id=r["id"],

@@ -310,8 +310,18 @@ export const estimateFacts = ({
   }
   const sources = spans.filter(Boolean);
 
-  let adjustment = readAdjustment(field.spec.description);
-  let adjustmentFrom: string | null = adjustment ? "the extraction schema" : null;
+  let adjustment: "adjusted" | "unadjusted" | null =
+    field.acceptance?.adjustment ??
+    field.proposals.find((p) => !value || p.value === value)?.adjustment ??
+    field.spec.adjustment ??
+    readAdjustment(field.spec.description);
+  let adjustmentFrom: string | null = field.acceptance?.adjustment
+    ? "the accepted value"
+    : field.proposals.find((p) => !value || p.value === value)?.adjustment
+      ? "the extracted proposal"
+      : field.spec.adjustment || readAdjustment(field.spec.description)
+        ? "the extraction schema"
+        : null;
   if (!adjustment) {
     const span = sources.find((x) => readAdjustment(x));
     if (span) {
@@ -323,6 +333,31 @@ export const estimateFacts = ({
     adjustment && !/adjusted|crude/i.test(base)
       ? `${adjustment === "adjusted" ? "Adjusted" : "Unadjusted"} ${base[0]!.toLowerCase()}${base.slice(1)}`
       : base;
+
+  const structuredInterval =
+    field.acceptance?.interval ??
+    field.proposals.find((p) => !value || p.value === value)?.interval ??
+    null;
+  if (structuredInterval && (structuredInterval.lower || structuredInterval.upper)) {
+    const kindLabel =
+      structuredInterval.kind === "pi"
+        ? "PI"
+        : structuredInterval.kind === "iqr"
+          ? "IQR"
+          : structuredInterval.kind === "range"
+            ? "range"
+            : "CI";
+    const prefix = structuredInterval.level
+      ? `${structuredInterval.level} ${kindLabel}`
+      : kindLabel;
+    return {
+      label,
+      adjustment,
+      adjustmentFrom,
+      interval: `${prefix} ${structuredInterval.lower ?? "–"} to ${structuredInterval.upper ?? "–"}`,
+      intervalFrom: "fields",
+    };
+  }
 
   // The interval: its own fields where the schema has them, else the brackets right after the
   // value in its source.

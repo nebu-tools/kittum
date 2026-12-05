@@ -1323,6 +1323,47 @@ function StageTable({
     setNotice(`Selected all ${rows.length} rows in view.`);
   };
 
+  const [sendingToAdjudication, setSendingToAdjudication] = useState(false);
+  const canSendToAdjudication =
+    kind === "lead" && stage.mode !== "S" && stage.adjudicators.length > 0;
+  const markedAdjudicable = useMemo(
+    () =>
+      canSendToAdjudication
+        ? markedRows.filter((r) => !r.flags?.includes("sentinel") && r.outcome !== "conflict")
+        : [],
+    [canSendToAdjudication, markedRows],
+  );
+  const sendToAdjudication = async (refs: ReadonlyArray<string>, clearMarked = false) => {
+    if (!table || refs.length === 0) return;
+    setSendingToAdjudication(true);
+    setError(null);
+    try {
+      const res = await run(
+        workbench.sendToAdjudication({
+          ...caller,
+          stageId: stage.stage_id,
+          itemRefs: refs,
+        }),
+      );
+      if (clearMarked) {
+        setMarked(new Set());
+        setAnchor(null);
+      }
+      setReload((n) => n + 1);
+      if (res.sent > 0 && res.already_open > 0) {
+        setNotice(`Sent ${records(res.sent)} to adjudication (${res.already_open} already open).`);
+      } else if (res.sent > 0) {
+        setNotice(`Sent ${records(res.sent)} to adjudication.`);
+      } else {
+        setNotice(`${records(res.already_open)} already in adjudication.`);
+      }
+    } catch (e) {
+      setError(e instanceof WorkbenchError ? e.message : "Could not send to adjudication.");
+    } finally {
+      setSendingToAdjudication(false);
+    }
+  };
+
   const [exporting, setExporting] = useState<"view" | "stage" | "marked" | null>(null);
   const exportRows = async (which: "view" | "stage" | "marked", named = "") => {
     if (!table || !state) return;
@@ -1868,15 +1909,35 @@ function StageTable({
                   ) : null}
                 </>
               ) : (
-                <Button
-                  size="sm"
-                  onClick={() => void exportRows("marked", markedGroup ?? "")}
-                  disabled={exporting !== null}
-                >
-                  {exporting === "marked"
-                    ? "Exporting…"
-                    : `Export the ${marked.size} selected rows`}
-                </Button>
+                <>
+                  {canSendToAdjudication ? (
+                    <Button
+                      size="sm"
+                      kind="primary"
+                      onClick={() =>
+                        void sendToAdjudication(
+                          markedAdjudicable.map((r) => r.ref),
+                          true,
+                        )
+                      }
+                      disabled={sendingToAdjudication || markedAdjudicable.length === 0}
+                      data-testid="bulk-send-to-adjudication"
+                    >
+                      {sendingToAdjudication
+                        ? "Sending…"
+                        : `Send ${markedAdjudicable.length} to adjudication`}
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    onClick={() => void exportRows("marked", markedGroup ?? "")}
+                    disabled={exporting !== null}
+                  >
+                    {exporting === "marked"
+                      ? "Exporting…"
+                      : `Export the ${marked.size} selected rows`}
+                  </Button>
+                </>
               )}
               <Button
                 kind="quiet"
@@ -2042,6 +2103,20 @@ function StageTable({
                     onTakeBack={() => void takeBack(row)}
                     onOpen={() => open(row)}
                   />
+                ) : canSendToAdjudication &&
+                  !row.flags?.includes("sentinel") &&
+                  row.outcome !== "conflict" ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      kind="secondary"
+                      onClick={() => void sendToAdjudication([row.ref])}
+                      disabled={sendingToAdjudication}
+                      data-testid="pane-send-to-adjudication"
+                    >
+                      {sendingToAdjudication ? "Sending…" : "Send to adjudication"}
+                    </Button>
+                  </div>
                 ) : null
               }
               prompt={

@@ -47,6 +47,7 @@ from kittum.screening import (
     CONFLICT_OPENED,
     CONFLICT_UPDATED,
     CONFLICT_WITHDRAWN,
+    ITEM_RESET,
     AuditGauge,
     AuditStratum,
     PairAgreement,
@@ -72,8 +73,9 @@ CORPUS_INGESTED = "corpus.ingested"
 
 # Adapter names of the core search sources, mapped to the protocol source IDs they serve.
 ASSIST_EVENT = "protocol.assist"  # `kittum.assist` writes it; the report only reads the ledger
-FULL_TEXT_ATTACHED = "project.full_text_attached"  # `kittum.app` writes these two
+FULL_TEXT_ATTACHED = "project.full_text_attached"  # `kittum.app` writes these three
 FULL_TEXT_DETACHED = "project.full_text_detached"
+FULL_TEXT_REPLACED = "project.full_text_replaced"
 
 SOURCE_ALIASES: dict[str, str] = {
     "pubmed": "medline",
@@ -605,10 +607,11 @@ CONFLICT_EVENTS = frozenset({CONFLICT_OPENED, CONFLICT_UPDATED, CONFLICT_WITHDRA
 
 
 def _attached(events: Iterable[AuditEvent]) -> frozenset[str]:
-    """The item refs with a full text attached after `events`: attached and not detached since."""
+    """The item refs with a full text attached after `events`: attached or replaced and not
+    detached since."""
     attached: set[str] = set()
     for e in events:
-        if e.type == FULL_TEXT_ATTACHED:
+        if e.type in (FULL_TEXT_ATTACHED, FULL_TEXT_REPLACED):
             attached.add(str(e.payload["item_ref"]))
         elif e.type == FULL_TEXT_DETACHED:
             attached.discard(str(e.payload["item_ref"]))
@@ -641,17 +644,20 @@ def conflict_states(events: Iterable[tuple[str, dict[str, Any], Id]]) -> dict[st
 
 
 def rescreens(events: Iterable[AuditEvent]) -> dict[tuple[str, str], Rescreen]:
-    """The extra screens the ledger recorded, by (stage ID, item reference)."""
-    return {
-        (e.payload["stage_id"], e.payload["item_ref"]): Rescreen(
-            reason=e.payload["reason"],
-            auditor_id=e.payload["auditor_id"],
-            event_id=e.event_id,
-            event_seq=e.seq,
-        )
-        for e in events
-        if e.type == AI_DISAGREEMENT_RESCREEN
-    }
+    """The extra screens the ledger recorded, by (stage ID, item reference). A full-text reset
+    clears any earlier extra screen on the old PDF."""
+    found: dict[tuple[str, str], Rescreen] = {}
+    for e in events:
+        if e.type == AI_DISAGREEMENT_RESCREEN:
+            found[(e.payload["stage_id"], e.payload["item_ref"])] = Rescreen(
+                reason=e.payload["reason"],
+                auditor_id=e.payload["auditor_id"],
+                event_id=e.event_id,
+                event_seq=e.seq,
+            )
+        elif e.type == ITEM_RESET:
+            found.pop((e.payload["stage_id"], e.payload["item_ref"]), None)
+    return found
 
 
 def _stages(tx: Tx, project_id: Id, events: list[AuditEvent]) -> Iterable[StageResult]:

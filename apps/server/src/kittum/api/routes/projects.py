@@ -20,6 +20,7 @@ from kittum.app import (
     NotLead,
     Progress,
     ProjectSummary,
+    ReplacedFullText,
     RetrievalItem,
     add_member,
     attach_full_text,
@@ -28,6 +29,7 @@ from kittum.app import (
     list_projects,
     progress,
     project_summary,
+    replace_full_text,
     require_lead,
     require_project_lead,
     retrieval,
@@ -182,6 +184,68 @@ async def attach_full_text_route(
         with _errors():
             return await run_in_threadpool(
                 _attach, ctx, project_id, item_ref, pdf, actor_id, licence
+            )
+    except NotAPdf as e:
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, f"not a PDF: {e}") from e
+
+
+def _replace_full_text(
+    ctx: AppContext,
+    project_id: Id,
+    item_ref: str,
+    pdf: bytes,
+    command_id: Id,
+    actor_id: Id,
+    reason: str,
+    licence: str | None,
+) -> ReplacedFullText:
+    with ctx.db.transaction() as tx:
+        require_lead(tx, project_id, actor_id)
+        return replace_full_text(
+            tx,
+            ctx,
+            project_id,
+            item_ref,
+            pdf,
+            command_id=command_id,
+            actor_id=actor_id,
+            reason=reason,
+            licence=licence,
+        )
+
+
+@router.post(
+    "/{project_id}/full-texts/{item_ref}/replace",
+    operation_id="replaceFullText",
+    openapi_extra=_PDF_BODY,
+)
+async def replace_full_text_route(
+    project_id: Id,
+    item_ref: str,
+    request: Request,
+    ctx: Context,
+    actor_id: Annotated[Id, Query()],
+    command_id: Annotated[Id, Query()],
+    reason: Annotated[str, Query(min_length=1, max_length=2000)],
+    licence: Annotated[str | None, Query()] = None,
+) -> ReplacedFullText:
+    """Replace a report's full-text PDF with a new one (methods lead only). Records a ledger
+    event, voids decisions made on the old PDF in every affected full-text stage, and returns
+    the report to reviewers' queues. 415 for a non-PDF, 413 if larger than
+    `KITTUM_UPLOAD_MAX_BYTES`."""
+    pdf = await lead_pdf(request, ctx, project_id, actor_id)
+    try:
+        with _errors():
+            return await run_in_threadpool(
+                _replace_full_text,
+                ctx,
+                project_id,
+                item_ref,
+                pdf,
+                command_id,
+                actor_id,
+                reason,
+                licence,
             )
     except NotAPdf as e:
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, f"not a PDF: {e}") from e

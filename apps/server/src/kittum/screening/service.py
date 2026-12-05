@@ -74,10 +74,12 @@ from kittum.screening.types import (
     QueueItem,
     RecordFacts,
     RecordPrompt,
+    ResetResult,
     Reveal,
     ReviewerColumn,
     ScopeStatus,
     SecondOpinionContext,
+    SendToAdjudicationResult,
     SheetDecision,
     SheetExported,
     StageInfo,
@@ -118,6 +120,7 @@ AI_READ = "screening.ai_read"
 DECIDED = "screening.decided"
 UNDONE = "screening.undone"
 ITEM_WITHDRAWN = "screening.item_withdrawn"
+ITEM_RESET = "screening.item_reset"
 CONFLICT_OPENED = "screening.conflict_opened"
 CONFLICT_UPDATED = "screening.conflict_updated"
 CONFLICT_WITHDRAWN = "screening.conflict_withdrawn"
@@ -2121,7 +2124,14 @@ class Screening:
             open_ = next((c for c in st["conflicts"] if c["state"] == "open"), None)
             withdrawn: list[_ConflictChange] = []
             if open_ is not None:
-                withdrawn.append(_ConflictChange("withdraw", open_["id"], a["item_ref"]))
+                if "lead_referred" in open_["kinds"]:
+                    withdrawn.append(
+                        _ConflictChange(
+                            "update", open_["id"], a["item_ref"], ("lead_referred",), _etag()
+                        )
+                    )
+                else:
+                    withdrawn.append(_ConflictChange("withdraw", open_["id"], a["item_ref"]))
             events += [
                 _conflict_event(project_id, reviewer_id, a["stage_id"], c) for c in withdrawn
             ]
@@ -2311,6 +2321,197 @@ class Screening:
         receipt = self._commands.execute(tx, command, decide, load=load, apply=apply)
         return WithdrawResult(recorded_at=receipt.accepted_at)
 
+    def reset_full_text_item(
+        self,
+        tx: Tx,
+        *,
+        command_id: Id,
+        project_id: Id,
+        actor_id: Id,
+        item_ref: str,
+        text: str,
+        reason: str,
+    ) -> ResetResult:
+        """Reset a record in every full-text stage after the lead replaces its PDF.
+
+        Updates the item's text to the new layer's text, voids all prior human decisions on the
+        old PDF (recording append-only `screening_undo` rows so historical cutoffs keep the old
+        decisions intact), withdraws any open or resolved conflicts on the old PDF, clears the
+        old current AI reading (keeping `screening_ai_reading_log` intact), and enqueues fresh
+        judge jobs so the AI reads the new PDF and the record returns to reviewers' queues.
+        """
+        clean_reason = reason.strip()
+        command = Command(
+            command_id=command_id,
+            project_id=project_id,
+            type="screening.reset_full_text_item",
+            actor_id=actor_id,
+            payload={"item_ref": item_ref, "reason": clean_reason},
+        )
+
+        def load(tx: Tx, _: Command) -> list[dict[str, Any]]:
+            stages = tx.execute(
+                "select s.id, s.mode from screening_item i"
+                " join screening_stage s on s.id = i.stage_id"
+                " where s.project_id = %s and s.stage = 'full_text' and i.item_ref = %s"
+                " order by s.opened_at, s.id",
+                (project_id, item_ref),
+            ).fetchall()
+            loaded: list[dict[str, Any]] = []
+            for s in stages:
+                peers = store.item_assignments(tx, s["id"], item_ref)
+                conflicts = [
+                    c for c in store.conflicts(tx, s["id"], item_ref) if c["state"] != "withdrawn"
+                ]
+                loaded.append({"stage": s, "peers": peers, "conflicts": conflicts})
+            return loaded
+
+        def decide(_: Command, stages: list[dict[str, Any]]) -> RunDecision[dict[str, Any]]:
+            if not clean_reason:
+                raise InvalidDecision("Replacing a PDF requires a reason.")
+            events: list[EventDraft] = []
+            jobs: list[JobSpec] = []
+            plan: list[dict[str, Any]] = []
+            for st in stages:
+                sid = st["stage"]["id"]
+                peers = st["peers"]
+                conflicts = st["conflicts"]
+                voided_assignments: list[dict[str, Any]] = []
+                for p in peers:
+                    undone = [
+                        x
+                        for x in dict.fromkeys(
+                            (p["provisional_decision_id"], p["final_decision_id"])
+                        )
+                        if x is not None
+                    ]
+                    if undone or p["state"] != "pending" or p["revealed"]:
+                        voided_assignments.append(
+                            {
+                                "assignment_id": p["id"],
+                                "undone": undone,
+                                "revision": p["revision"] + 1,
+                                "etag": _etag(),
+                            }
+                        )
+                withdrawn_conflicts = [
+                    _ConflictChange("withdraw", c["id"], item_ref, tuple(c["kinds"]))
+                    for c in conflicts
+                ]
+                events.append(
+                    _event(
+                        project_id,
+                        ITEM_RESET,
+                        actor_id,
+                        {
+                            "stage_id": str(sid),
+                            "item_ref": item_ref,
+                            "reason": clean_reason,
+                            "voided_assignments": [
+                                str(v["assignment_id"]) for v in voided_assignments
+                            ],
+                            "withdrawn_conflicts": [
+                                str(c.conflict_id) for c in withdrawn_conflicts
+                            ],
+                        },
+                    )
+                )
+                for c in withdrawn_conflicts:
+                    events.append(_conflict_event(project_id, actor_id, sid, c))
+                jobs.append(
+                    JobSpec(
+                        project_id=project_id,
+                        kind=JUDGE_JOB,
+                        stage_key=f"{JUDGE_JOB}:{sid}:replace:{command_id}",
+                        payload={"stage_id": str(sid), "item_refs": [item_ref]},
+                    )
+                )
+                plan.append(
+                    {
+                        "stage_id": sid,
+                        "all_assignment_ids": [p["id"] for p in peers],
+                        "voided": voided_assignments,
+                        "conflicts": withdrawn_conflicts,
+                    }
+                )
+            return RunDecision(events=tuple(events), jobs=tuple(jobs), changes={"plan": plan})
+
+        def apply(
+            tx: Tx, result: RunDecision[dict[str, Any]], events: tuple[AuditEvent, ...]
+        ) -> None:
+            assert result.changes is not None
+            idx = 0
+            for item in result.changes["plan"]:
+                sid = item["stage_id"]
+                reset_event = events[idx]
+                idx += 1
+                tx.execute(
+                    "update screening_item set text = %s, rescreen = false,"
+                    " withdrawn_reason = null, withdrawn_event_id = null"
+                    " where stage_id = %s and item_ref = %s",
+                    (text, sid, item_ref),
+                )
+                tx.execute(
+                    "delete from screening_ai_reading where stage_id = %s and item_ref = %s",
+                    (sid, item_ref),
+                )
+                voided_ids = set()
+                for v in item["voided"]:
+                    aid = v["assignment_id"]
+                    voided_ids.add(aid)
+                    tx.execute(
+                        "insert into screening_undo (id, assignment_id, command_id, event_id,"
+                        " undone_decision_ids, revision, etag, recorded_at)"
+                        " values (%s, %s, %s, %s, %s, %s, %s, %s)",
+                        (
+                            new_id(),
+                            aid,
+                            uuid.uuid5(command_id, f"reset:{aid}"),
+                            reset_event.event_id,
+                            v["undone"],
+                            v["revision"],
+                            v["etag"],
+                            reset_event.recorded_at,
+                        ),
+                    )
+                    tx.execute(
+                        "update screening_assignment set state = 'pending', revealed = false,"
+                        " revision = %s, etag = %s, provisional_decision_id = null,"
+                        " final_decision_id = null, consults_decision_id = null where id = %s",
+                        (v["revision"], v["etag"], aid),
+                    )
+                for aid in item["all_assignment_ids"]:
+                    if aid not in voided_ids:
+                        tx.execute(
+                            "update screening_assignment set revision = revision + 1, etag = %s,"
+                            " consults_decision_id = null where id = %s",
+                            (_etag(), aid),
+                        )
+                for c in item["conflicts"]:
+                    c_event = events[idx]
+                    idx += 1
+                    self._write_conflict(tx, c, sid, c_event)
+
+        counts = {"stages": 0, "voided": 0, "conflicts": 0}
+
+        def counted_decide(
+            cmd: Command, stages: list[dict[str, Any]]
+        ) -> RunDecision[dict[str, Any]]:
+            res = decide(cmd, stages)
+            assert res.changes is not None
+            counts["stages"] = len(res.changes["plan"])
+            counts["voided"] = sum(len(p["voided"]) for p in res.changes["plan"])
+            counts["conflicts"] = sum(len(p["conflicts"]) for p in res.changes["plan"])
+            return res
+
+        receipt = self._commands.execute(tx, command, counted_decide, load=load, apply=apply)
+        return ResetResult(
+            stages_affected=counts["stages"],
+            decisions_voided=counts["voided"],
+            conflicts_withdrawn=counts["conflicts"],
+            recorded_at=receipt.accepted_at,
+        )
+
     def own_reveal(
         self, tx: Tx, project_id: Id, reviewer_id: Id, assignment_id: Id
     ) -> Reveal | None:
@@ -2325,6 +2526,110 @@ class Screening:
         return Reveal.model_validate(row["reveal"]) if row and row["reveal"] else None
 
     # Adjudication
+
+    def send_to_adjudication(
+        self,
+        tx: Tx,
+        *,
+        command_id: Id,
+        project_id: Id,
+        actor_id: Id,
+        stage_id: Id,
+        item_refs: Sequence[str],
+        reason: str | None = None,
+    ) -> SendToAdjudicationResult:
+        """Send one or more records of a stage to adjudication (lead action).
+
+        Records already in an open conflict are counted as `already_open` without opening a
+        duplicate. Mode S stages have no adjudication and refuse the request. Sentinels and
+        withdrawn records cannot be sent to adjudication.
+        """
+        refs = tuple(dict.fromkeys(item_refs))
+        clean_reason = (reason or "").strip() or None
+        command = Command(
+            command_id=command_id,
+            project_id=project_id,
+            type="screening.send_to_adjudication",
+            actor_id=actor_id,
+            payload={
+                "stage_id": str(stage_id),
+                "item_refs": list(refs),
+                **({"reason": clean_reason} if clean_reason is not None else {}),
+            },
+        )
+
+        def load(tx: Tx, _: Command) -> dict[str, Any]:
+            row = store.stage_row(tx, project_id, stage_id)
+            items = {
+                r["item_ref"]: r
+                for r in tx.execute(
+                    "select item_ref, kind, withdrawn_event_id from screening_item"
+                    " where stage_id = %s and item_ref = any(%s)",
+                    (stage_id, list(refs)),
+                ).fetchall()
+            }
+            open_refs = {
+                r["item_ref"]
+                for r in tx.execute(
+                    "select item_ref from screening_conflict"
+                    " where stage_id = %s and item_ref = any(%s) and state = 'open'",
+                    (stage_id, list(refs)),
+                ).fetchall()
+            }
+            return {"stage": row, "items": items, "open_refs": open_refs}
+
+        def decide(_: Command, st: dict[str, Any]) -> RunDecision[list[_ConflictChange]]:
+            row = st["stage"]
+            if not refs:
+                raise InvalidDecision("Choose at least one record to send to adjudication.")
+            if ScreeningMode(row["mode"]) == ScreeningMode.S or not row["adjudicators"]:
+                raise InvalidDecision(
+                    "mode S has no adjudication: a second opinion settles a record"
+                )
+            changes: list[_ConflictChange] = []
+            events: list[EventDraft] = []
+            for ref in refs:
+                it = st["items"].get(ref)
+                if it is None:
+                    raise InvalidDecision(f"record {ref} is not in this stage")
+                if it["kind"] != "record":
+                    raise InvalidDecision("A sentinel cannot be sent to adjudication.")
+                if it["withdrawn_event_id"] is not None:
+                    raise InvalidDecision(
+                        f"record {ref} was taken out of screening as the wrong document"
+                    )
+                if ref in st["open_refs"]:
+                    continue
+                change = _ConflictChange("open", _random_id(), ref, ("lead_referred",), _etag())
+                changes.append(change)
+                payload: dict[str, Any] = {
+                    "conflict_id": str(change.conflict_id),
+                    "stage_id": str(stage_id),
+                    "item_ref": ref,
+                    "kinds": ["lead_referred"],
+                }
+                if clean_reason is not None:
+                    payload["reason"] = clean_reason
+                events.append(_event(project_id, CONFLICT_OPENED, actor_id, payload))
+            return RunDecision(events=tuple(events), changes=changes)
+
+        def apply(
+            tx: Tx,
+            result: RunDecision[list[_ConflictChange]],
+            events: tuple[AuditEvent, ...],
+        ) -> None:
+            if not result.changes:
+                return
+            for change, event in zip(result.changes, events, strict=True):
+                self._write_conflict(tx, change, stage_id, event)
+
+        receipt = self._commands.execute(tx, command, decide, load=load, apply=apply)
+        sent = len(receipt.event_seqs)
+        return SendToAdjudicationResult(
+            sent=sent,
+            already_open=len(refs) - sent,
+            recorded_at=receipt.accepted_at,
+        )
 
     def adjudication_queue(
         self,
@@ -2666,7 +2971,8 @@ def _items(tx: Tx, row: dict[str, Any], item_refs: Sequence[str]) -> list[Screen
 def _ai_column(tx: Tx, stage_id: Id, item_ref: str) -> AiColumn:
     """The AI's reading of an item, with each verified quote placed in it."""
     reading = store.reading(tx, stage_id, item_ref)
-    assert reading is not None
+    if reading is None:
+        return AiColumn(excludes=False, criteria=(), quote_spans={})
     item = store.item(tx, stage_id, item_ref)
     spans = {
         c.criterion_id: span

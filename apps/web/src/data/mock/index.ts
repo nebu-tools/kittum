@@ -363,6 +363,7 @@ export const makeMockWorkbench = (
     parseSentinels: unavailable,
     fullTexts: () => call("other", "fullTexts", null, () => []),
     attachFullText: unavailable,
+    replaceFullText: unavailable,
     attachSentinelFullText: unavailable,
 
     protocol: (projectId) => {
@@ -660,6 +661,7 @@ export const makeMockWorkbench = (
     adjudications: () => call("other", "adjudications", null, () => []),
     adjudicationFullText: unavailable,
     adjudicate: unavailable,
+    sendToAdjudication: unavailable,
     progress: ({ projectId, as }) =>
       call("other", "progress", { projectId, as }, () => ({
         identity_revision_id: null,
@@ -761,12 +763,57 @@ export const makeMockWorkbench = (
           group: false,
           value: request.edit?.value ?? proposal?.value ?? null,
           unit: proposal?.unit ?? field.spec.unit,
+          adjustment: request.edit?.adjustment ?? request.adjustment ?? null,
+          interval: request.edit?.interval ?? request.interval ?? null,
+          reason: request.edit?.reason ?? null,
           anchor_id: proposal?.anchor_ids[0] ?? "",
           reviewer_id: request.as,
           source_viewed_ms: request.sourceViewedMs,
           accepted_at: new Date().toISOString(),
           recheck: false,
           event_seq: acceptances.length,
+          active: true,
+          superseded_at: null,
+          superseded_seq: null,
+          reopened_at: null,
+          reopened_by: null,
+          reopened_seq: null,
+          reopen_reason: null,
+        };
+      }),
+    reopenExtractionField: (request) =>
+      call("decide", "reopenExtractionField", request, () => {
+        accepted.delete(request.fieldId);
+        const field = extractionFields(anchorId).find((f) => f.id === request.fieldId);
+        if (!field) throw new Error(`no field ${request.fieldId}`);
+        const proposal = field.proposals[0];
+        const now = new Date().toISOString();
+        return {
+          id: `reopened-${request.fieldId}`,
+          field_id: field.id,
+          run_id: extractionRun.id,
+          key: field.key,
+          path: proposal?.path ?? "janus",
+          edited: false,
+          group: false,
+          value: proposal?.value ?? null,
+          unit: proposal?.unit ?? field.spec.unit,
+          adjustment: null,
+          interval: null,
+          reason: null,
+          anchor_id: proposal?.anchor_ids[0] ?? "",
+          reviewer_id: request.as,
+          source_viewed_ms: 1000,
+          accepted_at: now,
+          recheck: false,
+          event_seq: acceptances.length + 1,
+          active: false,
+          superseded_at: null,
+          superseded_seq: null,
+          reopened_at: now,
+          reopened_by: request.as,
+          reopened_seq: acceptances.length + 2,
+          reopen_reason: request.reason,
         };
       }),
     groupAccept: (request) =>
@@ -787,12 +834,22 @@ export const makeMockWorkbench = (
             group: true,
             value: janus?.value ?? null,
             unit: janus?.unit ?? null,
+            adjustment: null,
+            interval: null,
+            reason: null,
             anchor_id: janus?.anchor_ids[0] ?? "",
             reviewer_id: request.as,
             source_viewed_ms: request.listViewedMs,
             accepted_at: new Date().toISOString(),
             recheck: false,
             event_seq: 0,
+            active: true,
+            superseded_at: null,
+            superseded_seq: null,
+            reopened_at: null,
+            reopened_by: null,
+            reopened_seq: null,
+            reopen_reason: null,
           };
         });
       }),

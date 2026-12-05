@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from kittum.ledger import AuditEvent
 
 VALUE_ACCEPTED = "extraction.value_accepted"
+VALUE_REOPENED = "extraction.value_reopened"
 MEMBER_ADDED = "project.member_added"
 PROJECT_CREATED = "project.created"
 SQLITE_NAME = "kittum.sqlite"
@@ -68,6 +69,11 @@ class ExtractedValue(Record):
     data_cut: str
     value: str | None
     unit: str | None
+    adjustment: str | None = None
+    interval_kind: str | None = None
+    interval_level: str | None = None
+    interval_lower: str | None = None
+    interval_upper: str | None = None
     produced_by: ProducedBy
     """The path whose value was accepted, or `manual_edit` when the reviewer edited it."""
     proposal_path: Literal["janus", "llm"]
@@ -123,9 +129,26 @@ def _source(quote: Any, boxes: Any) -> tuple[tuple[int, ...], str | None]:
     return tuple(sorted(pages)), quote.get("exact") if isinstance(quote, dict) else quote
 
 
+def _interval_parts(interval: Any) -> dict[str, str | None]:
+    if not isinstance(interval, dict):
+        return {
+            "interval_kind": None,
+            "interval_level": None,
+            "interval_lower": None,
+            "interval_upper": None,
+        }
+    return {
+        "interval_kind": interval.get("kind"),
+        "interval_level": interval.get("level"),
+        "interval_lower": interval.get("lower"),
+        "interval_upper": interval.get("upper"),
+    }
+
+
 def load_extracted(tx: Tx, project_id: Id, cutoff_seq: int) -> tuple[ExtractedValue, ...]:
     rows = tx.execute(
-        "select distinct on (a.key_hash) a.id, a.path, a.edited, a.value, a.unit, a.anchor_id,"
+        "select distinct on (a.key_hash) a.id, a.path, a.edited, a.value, a.unit,"
+        " a.adjustment, a.interval, a.anchor_id,"
         " a.reviewer_id, a.event_seq, f.key, f.spec, f.labels, r.report,"
         " (select e.recorded_at from audit_event e where e.project_id = a.project_id"
         "  and e.seq = a.event_seq) as accepted_at,"
@@ -138,8 +161,10 @@ def load_extracted(tx: Tx, project_id: Id, cutoff_seq: int) -> tuple[ExtractedVa
         " left join anchor n on n.id = a.anchor_id"
         " left join actor x on x.id = a.reviewer_id"
         " where a.project_id = %s and a.event_seq <= %s"
+        " and (a.reopened_seq is null or a.reopened_seq > %s)"
+        " and (a.superseded_seq is null or a.superseded_seq > %s)"
         " order by a.key_hash, a.event_seq desc",
-        (project_id, cutoff_seq),
+        (project_id, cutoff_seq, cutoff_seq, cutoff_seq),
     ).fetchall()
     found = []
     for r in rows:
@@ -149,6 +174,8 @@ def load_extracted(tx: Tx, project_id: Id, cutoff_seq: int) -> tuple[ExtractedVa
                 **identity(r["key"], r["spec"], r["labels"], r["report"]),
                 value=r["value"],
                 unit=r["unit"],
+                adjustment=r["adjustment"],
+                **_interval_parts(r["interval"]),
                 produced_by="manual_edit" if r["edited"] else r["path"],
                 proposal_path=r["path"],
                 pages=pages,
@@ -170,6 +197,11 @@ CSV_COLUMNS = (
     "field",
     "value",
     "unit",
+    "adjustment",
+    "interval_kind",
+    "interval_level",
+    "interval_lower",
+    "interval_upper",
     "quantity",
     "endpoint",
     "timepoint",
@@ -232,6 +264,8 @@ def check_bundle(
     for e in events:
         if e.type == VALUE_ACCEPTED:
             latest[str(e.payload.get("key_hash"))] = e
+        elif e.type == VALUE_REOPENED:
+            latest.pop(str(e.payload.get("key_hash")), None)
     missing = [p for p in (VALUES_PATH, CSV_PATH) if p not in files]
     if missing:
         if latest:
@@ -289,6 +323,8 @@ def check_bundle(
         expected |= {
             "value": p.get("value"),
             "unit": p.get("unit"),
+            "adjustment": p.get("adjustment"),
+            **_interval_parts(p.get("interval")),
             "produced_by": "manual_edit" if p.get("edited") else p.get("path"),
             "proposal_path": p.get("path"),
             "anchor_id": p.get("anchor_id"),

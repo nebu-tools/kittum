@@ -19,7 +19,7 @@ import yaml
 from pydantic import Field, model_validator
 
 from kittum.core import Id, KittumError, Record, content_hash
-from kittum.extraction.model import FieldSpec, Policy, SemanticKey
+from kittum.extraction.model import Adjustment, FieldSpec, Policy, SemanticKey
 
 type Kind = Literal["count", "decimal", "percentage", "ratio", "p_value", "text"]
 type Role = Literal["outcome", "baseline", "descriptive"]
@@ -144,6 +144,8 @@ class QuantitySpec(Record):
     unit: str | None = None
     policy: Policy | None = None
     description: str | None = None
+    adjustment: Adjustment | None = None
+    interval_level: str | None = None
     locate: Locate | None = None
 
 
@@ -310,6 +312,8 @@ class ExtractionSchema(Record):
                                     unit=unit,
                                     policy=policy,
                                     description=q.description or spec.description,
+                                    adjustment=q.adjustment,
+                                    interval_level=q.interval_level,
                                 ),
                                 kind=spec.kind,
                                 endpoint_label=e.label,

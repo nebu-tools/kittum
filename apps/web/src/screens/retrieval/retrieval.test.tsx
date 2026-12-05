@@ -238,9 +238,18 @@ describe("retrieval", () => {
     await fetchBtn.click();
     await expect.poll(() => app.fetched).toEqual([["rep-2", "rep-3", "rep-4"]]);
 
-    // Under "All", even the report WITH a PDF shows its journal ("BMJ") and PMID ("38000001").
+    // Under "All", even the report WITH a PDF shows its journal ("BMJ"), PMID ("38000001"),
+    // and the lead-only "Replace PDF" action with its warning dialog.
     await page.getByRole("button", { name: /^All 4/ }).click();
     expect(document.body.textContent).toContain("BMJ");
     expect(document.body.textContent).toContain("38000001");
+    const replaceBtn = page.getByTestId("replace-pdf");
+    await expect.element(replaceBtn).toBeVisible();
+    await replaceBtn.click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent(
+        "Replacing this PDF will void any full-text screening decisions made on the old document in every affected stage and return the report to reviewers' queues. All prior decisions stay on record in the ledger.",
+      );
   });
 });

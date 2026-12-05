@@ -52,14 +52,17 @@ from kittum.app.enrichment import (
 )
 from kittum.app.fulltext import (
     FULL_TEXT_DETACHED,
+    FULL_TEXT_REPLACED,
     AssignmentFullText,
     ConflictFullText,
     CriterionMentions,
+    ReplacedFullText,
     WrongDocument,
     ai_quote,
     ai_quotes,
     mark_wrong_document,
     mentions,
+    replace_full_text,
 )
 from kittum.app.lifecycle import (
     FULL_TEXT_ATTACHED,
@@ -148,6 +151,7 @@ __all__ = [
     "ENRICHMENT_JOB",
     "FULL_TEXT_ATTACHED",
     "FULL_TEXT_DETACHED",
+    "FULL_TEXT_REPLACED",
     "JOB_HANDLERS",
     "MEMBER_ADDED",
     "OPEN_ACCESS_JOB",
@@ -180,6 +184,7 @@ __all__ = [
     "ProtocolRef",
     "RecordEnrichmentView",
     "RecordFlag",
+    "ReplacedFullText",
     "ReportRetrieval",
     "RetrievalItem",
     "RetrievalStatus",
@@ -252,6 +257,7 @@ __all__ = [
     "recorded_backend",
     "register_job_handler",
     "rejudge_screening",
+    "replace_full_text",
     "report_attempts",
     "request_enrichment",
     "request_open_access",

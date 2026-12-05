@@ -117,6 +117,7 @@ export function RetrievalScreen() {
   const [selected, setSelected] = useState(0);
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const [uploadFor, setUploadFor] = useState<RetrievalItem | null>(null);
+  const [replaceFor, setReplaceFor] = useState<RetrievalItem | null>(null);
   const [uploadingMany, setUploadingMany] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [addingSentinel, setAddingSentinel] = useState(false);
@@ -631,6 +632,7 @@ export function RetrievalScreen() {
                   multipleScopes={scopes.length > 1}
                   onSelect={() => setSelected(index)}
                   onUpload={() => upload(item)}
+                  onReplace={() => setReplaceFor(item)}
                   onHistory={() => toggleHistory(item.item_ref)}
                   onStatus={(status) => void updateStatus(item, status)}
                 />
@@ -645,6 +647,17 @@ export function RetrievalScreen() {
           onClose={() => setUploadFor(null)}
           onDone={(message) => {
             setUploadFor(null);
+            setNotice(message);
+            void load();
+          }}
+        />
+      ) : null}
+      {replaceFor ? (
+        <ReplaceFullText
+          item={replaceFor}
+          onClose={() => setReplaceFor(null)}
+          onDone={(message) => {
+            setReplaceFor(null);
             setNotice(message);
             void load();
           }}
@@ -1175,6 +1188,7 @@ function Row({
   multipleScopes,
   onSelect,
   onUpload,
+  onReplace,
   onHistory,
   onStatus,
 }: {
@@ -1191,6 +1205,7 @@ function Row({
   multipleScopes: boolean;
   onSelect: () => void;
   onUpload: () => void;
+  onReplace: () => void;
   onHistory: () => void;
   onStatus: (status: RetrievalStatus | null) => void;
 }) {
@@ -1259,7 +1274,11 @@ function Row({
         {/* Fixed two-slot action grid so Upload PDF starts at the same x position on every row. */}
         <div className="grid grid-cols-[8.75rem_7.75rem] items-center gap-x-2">
           <span className="flex justify-start">
-            {item.full_text ? null : (
+            {item.full_text ? (
+              <Button size="sm" kind="quiet" onClick={onReplace} data-testid="replace-pdf">
+                Replace PDF
+              </Button>
+            ) : (
               <Button
                 size="sm"
                 kind={registry ? "quiet" : "secondary"}
@@ -1487,6 +1506,97 @@ function UploadFullText({
         label="Licence"
         hint="As the publisher states it, for example CC BY 4.0. Reports cite it."
       >
+        <TextInput value={licence} onChange={(e) => setLicence(e.currentTarget.value)} />
+      </Field>
+    </FormDialog>
+  );
+}
+
+function ReplaceFullText({
+  item,
+  onClose,
+  onDone,
+}: {
+  item: RetrievalItem;
+  onClose: () => void;
+  onDone: (message: string) => void;
+}) {
+  const { workbench } = useRouteContext({ from: "/p/$projectId" });
+  const { project, me } = useProject();
+  const [file, setFile] = useState<File | null>(null);
+  const [reason, setReason] = useState("");
+  const [licence, setLicence] = useState(item.full_text?.licence ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const submit = async () => {
+    if (!file) {
+      setError("Choose the replacement PDF.");
+      return;
+    }
+    const trimmed = reason.trim();
+    if (!trimmed) {
+      setError("Enter a reason for replacing this PDF.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const replaced = await run(
+        workbench.replaceFullText({
+          projectId: project.id,
+          as: me.actor_id,
+          itemRef: item.item_ref,
+          pdf: await readPdf(file),
+          reason: trimmed,
+          licence: licence.trim() || null,
+        }),
+      );
+      const resetNote =
+        replaced.decisions_voided > 0
+          ? ` ${count("full-text decision", replaced.decisions_voided)} voided and returned to screening.`
+          : "";
+      onDone(
+        `Replaced the PDF for "${item.title}" (${replaced.full_text.page_count ?? "?"} pages).${resetNote}`,
+      );
+    } catch (e) {
+      setError(failure(e, "Kittum could not replace the PDF."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <FormDialog
+      open
+      onOpenChange={(open) => !open && onClose()}
+      title="Replace the full text"
+      description={item.title}
+      submit="Replace PDF"
+      busy={busy}
+      error={error}
+      onSubmit={() => void submit()}
+    >
+      <p
+        className="rounded-[4px] border border-marker-edge bg-marker-soft px-3 py-2 text-sm text-ink"
+        role="alert"
+      >
+        Replacing this PDF will void any full-text screening decisions made on the old document in
+        every affected stage and return the report to reviewers&apos; queues. All prior decisions
+        stay on record in the ledger.
+      </p>
+      <Field
+        label="Replacement PDF"
+        hint="Kittum stores the new file, replaces the active full text, and re-runs the AI judge."
+      >
+        <FileInput label="Replacement PDF file" accept="application/pdf,.pdf" onFile={setFile} />
+      </Field>
+      <Field label="Reason" hint="Recorded in the ledger beside the old and new document IDs.">
+        <TextInput
+          value={reason}
+          onChange={(e) => setReason(e.currentTarget.value)}
+          placeholder="e.g. Earlier file was the conference abstract, not the full article"
+        />
+      </Field>
+      <Field label="Licence" hint="As the publisher states it, for example CC BY 4.0.">
         <TextInput value={licence} onChange={(e) => setLicence(e.currentTarget.value)} />
       </Field>
     </FormDialog>

@@ -395,6 +395,20 @@ export const makeApiWorkbench = (): Workbench => ({
       withPdf(pdf),
     ),
 
+  replaceFullText: ({ projectId, as, itemRef, pdf, reason, licence }) =>
+    call(
+      (api) =>
+        api.replaceFullText(projectId, itemRef, {
+          params: {
+            actor_id: as,
+            command_id: commandId(),
+            reason,
+            ...(licence ? { licence } : {}),
+          },
+        }),
+      withPdf(pdf),
+    ),
+
   attachSentinelFullText: ({ projectId, as, title, expectedOutcome, pdf, licence }) =>
     call(
       (api) =>
@@ -669,6 +683,18 @@ export const makeApiWorkbench = (): Workbench => ({
       }),
     ),
 
+  sendToAdjudication: ({ projectId, as, stageId, itemRefs, reason }) =>
+    call((api) =>
+      api.sendToAdjudication(projectId, stageId, {
+        payload: {
+          command_id: commandId(),
+          actor_id: as,
+          item_refs: itemRefs,
+          ...(reason ? { reason } : {}),
+        },
+      }),
+    ),
+
   progress: ({ projectId, as }) =>
     call((api) => api.getProjectProgress(projectId, { params: reviewer(as) })),
 
@@ -873,7 +899,17 @@ export const makeApiWorkbench = (): Workbench => ({
   extraction: ({ projectId, as, runId }) =>
     call((api) => api.getExtractionReview(projectId, runId, { params: reviewer(as) })),
 
-  accept: ({ projectId, as, fieldId, path, edit, sourceViewedMs, override }) =>
+  accept: ({
+    projectId,
+    as,
+    fieldId,
+    path,
+    edit,
+    sourceViewedMs,
+    override,
+    adjustment,
+    interval,
+  }) =>
     call((api): Effect.Effect<KittumApi.Acceptance, unknown> =>
       edit
         ? api.editAndAcceptExtractionField(projectId, fieldId, {
@@ -886,6 +922,9 @@ export const makeApiWorkbench = (): Workbench => ({
               start: edit.start,
               end: edit.end,
               quote: edit.quote,
+              ...(edit.reason ? { reason: edit.reason } : {}),
+              ...(edit.adjustment !== undefined ? { adjustment: edit.adjustment } : {}),
+              ...(edit.interval !== undefined ? { interval: edit.interval } : {}),
             },
           })
         : api.acceptExtractionField(projectId, fieldId, {
@@ -895,8 +934,21 @@ export const makeApiWorkbench = (): Workbench => ({
               path,
               source_viewed_ms: sourceViewedMs,
               override_failed_checks: override,
+              ...(adjustment !== undefined ? { adjustment } : {}),
+              ...(interval !== undefined ? { interval } : {}),
             },
           }),
+    ),
+
+  reopenExtractionField: ({ projectId, as, fieldId, reason }) =>
+    call((api) =>
+      api.reopenExtractionField(projectId, fieldId, {
+        payload: {
+          command_id: commandId(),
+          reviewer_id: as,
+          reason,
+        },
+      }),
     ),
 
   groupAccept: ({ projectId, as, runId, fieldIds, listViewedMs }) =>
