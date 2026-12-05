@@ -623,7 +623,7 @@ def awaiting_pdf(
 ) -> int:
     """Non-registry reports included at title and abstract for this scope that still lack a PDF
     and are eligible for `viewer_id`'s full-text queue."""
-    from kittum.report.prisma import REGISTRY_ID, REGISTRY_JOURNAL
+    from kittum.report import REGISTRY_ID, REGISTRY_JOURNAL
 
     try:
         outcomes = screening.outcomes(tx, project_id, scope_id, "title_abstract", topic_id=topic_id)
