@@ -18,6 +18,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -784,8 +785,19 @@ def test_a_file_the_seal_scan_refuses_is_named_and_the_lead_can_seal_without_it(
         assert part in detail["message"], part
     assert "librarian@example.org" not in refused.text.lower()  # named, never quoted
 
+    for blank in ("", "   \t\n"):
+        bad = r.client.post(
+            f"{base}/reports/bundle", json={"actor_id": lead, "withhold_artifacts": {digest: blank}}
+        )
+        assert bad.status_code == 422, bad.text
+        bad_source = r.client.post(
+            f"{base}/reports/bundle",
+            json={"actor_id": lead, "withhold_sources": {"citation_search": blank}},
+        )
+        assert bad_source.status_code == 422, bad_source.text
+
     reason = "the export names the account it was made from"
-    leave_out = {"actor_id": lead, "withhold_artifacts": {digest: reason}}
+    leave_out = {"actor_id": lead, "withhold_artifacts": {digest: f"  {reason}  "}}
     sealed = r.ok(r.client.post(f"{base}/reports/bundle", json=leave_out))
     bundle = Path(sealed["path"])
     assert not (bundle / "artifacts" / digest).exists()
@@ -794,4 +806,7 @@ def test_a_file_the_seal_scan_refuses_is_named_and_the_lead_can_seal_without_it(
             "select included, withheld_reason from artifact where hash = ?", (digest,)
         ).fetchone()
     assert row == (0, f"request: {reason}")
+    events = r.ctx.require_ledger().events(pg, UUID(pid))
+    seal_event = next(e for e in events if e.type == "ledger.bundle_sealed")
+    assert seal_event.payload["withheld_artifacts"] == {digest: f"request: {reason}"}
     assert main(["verify", str(bundle)]) == 0

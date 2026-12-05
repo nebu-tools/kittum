@@ -124,7 +124,8 @@ test("one reason per full-text decision, the AI's reading after it, and a wrong 
             async () =>
               (await banner.isVisible()) ||
               (await finished.isVisible()) ||
-              (await title.textContent().catch(() => null)) !== text,
+              !(await title.isVisible()) ||
+              (await title.textContent({ timeout: 500 }).catch(() => null)) !== text,
             { timeout: 60_000 },
           )
           .toBe(true);
@@ -141,6 +142,16 @@ test("one reason per full-text decision, the AI's reading after it, and a wrong 
           }
           if (id === sam) await shot(page, "01-title-abstract-reveal.png");
           await page.keyboard.press("Space"); // keep my decision
+          await expect(banner).toHaveCount(0);
+          await expect
+            .poll(
+              async () =>
+                (await finished.isVisible()) ||
+                !(await title.isVisible()) ||
+                (await title.textContent({ timeout: 500 }).catch(() => null)) !== text,
+              { timeout: 60_000 },
+            )
+            .toBe(true);
         }
       }
       await page.context().close();
@@ -318,7 +329,6 @@ test("one reason per full-text decision, the AI's reading after it, and a wrong 
     await expect(page.getByTestId("adjudication-notice")).toHaveText(
       "The AI judge's quote for this criterion is not on the page.",
     );
-    await page.waitForTimeout(300); // the column's entrance
     await shot(page, "09-adjudication-ai-reading.png");
     await page.context().close();
   });

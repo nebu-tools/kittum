@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, Header, HTTPException, Path, Response
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from kittum.api import AppContext, Context  # noqa: TC001 - FastAPI resolves it at runtime
 from kittum.app import SealRefusal, credentials, explain_seal_refusal
@@ -94,6 +94,17 @@ class SealRequest(Record):
     withhold_artifacts: dict[str, str] = Field(default_factory=dict)
     """Artifact hash -> reason: the artifact is listed by hash, not shipped. For a file the seal
     scan refused (`SealRefusal.artifact`)."""
+
+    @field_validator("withhold_sources", "withhold_artifacts")
+    @classmethod
+    def _non_empty_reasons(cls, value: dict[str, str]) -> dict[str, str]:
+        cleaned: dict[str, str] = {}
+        for key, reason in value.items():
+            trimmed = reason.strip()
+            if not trimmed:
+                raise ValueError(f"withholding reason for {key!r} must not be empty")
+            cleaned[key] = trimmed
+        return cleaned
 
 
 class SealConflict(Record):

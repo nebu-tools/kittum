@@ -157,6 +157,40 @@ def test_the_matchers_work_grows_linearly_with_the_body() -> None:
     assert large < small * 64, (small, large)
 
 
+def test_backslash_near_misses_stay_fast_and_mixed_escapes_match() -> None:
+    for size in (64, 256, 1024):
+        matcher = PrivateValues(["\\" * size + "X"])
+        start = time.perf_counter()
+        assert not matcher.holds("\\" * (size * 2) + "Y")
+        assert time.perf_counter() - start < 1.0
+        assert PrivateValues(["\\" * size]).holds("\\" * (size * 2 - 1))
+
+    # Ambiguous backslash-quote pairs also stay linear on near misses.
+    pair_matcher = PrivateValues(['\\"' * 64 + "X"])
+    start = time.perf_counter()
+    assert not pair_matcher.holds('\\\\"' * 64 + "Y")
+    assert time.perf_counter() - start < 1.0
+
+    # Mixed literal/JSON/percent spellings with backslashes replace the exact span.
+    mixed = PrivateValues(['a\\b"c\\d"e1234'])
+    payload = 'BEFORE[A\\\\b\\"C%5cD\\"e1234]AFTER'
+    assert mixed.replace(payload, lambda *_: REDACTED) == f"BEFORE[{REDACTED}]AFTER"
+
+
+def test_multi_character_case_expansions_are_recognised() -> None:
+    matcher = PrivateValues(["Straße-key123"])
+    assert matcher.holds("STRASSE-KEY123")
+    assert matcher.holds("Strasse-key123")
+    assert matcher.holds("Stra%53%53e-key123")
+    assert matcher.holds(b"STRASSE-KEY123")
+    assert matcher.replace("x STRASSE-KEY123 y", lambda _, plain: f"plain={plain}") == (
+        "x plain=True y"
+    )
+    assert matcher.replace("x Stra%53%53e-key123 y", lambda _, plain: f"plain={plain}") == (
+        "x plain=False y"
+    )
+
+
 def test_text_labelled_as_binary_is_scrubbed() -> None:
     body = f"plain text: {SECRET} and {ADDRESS}".encode()
     got = CREDENTIALS.scrub(_response("", (("Content-Type", "application/octet-stream"),), body))

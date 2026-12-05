@@ -15,7 +15,7 @@ import logging
 import os
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from uuid import UUID
 
 from kittum.app.enrichment import ENRICHMENT_JOB, enrichment_handler
@@ -176,16 +176,24 @@ def _named_secrets(settings: Settings) -> list[tuple[str, str]]:
 
 
 def check_secrets(settings: Settings) -> None:
-    """The rule for every configured key and password: Kittum must be able to tell it from
-    ordinary content, so it is at least `SECRET_LENGTH` characters long, not a common password,
-    and not part of what Kittum itself sends (its name, the User-Agent, the stand-ins the scrub
-    writes), each in any letter case. The scrub, the recording checks and the seal scan look for
-    every one of them without regard to case, and a value ordinary content holds would turn up
-    everywhere. Whether a value is part of what Kittum sends is asked of the same matcher.
+    """The rule for every configured key, password, and contact address: Kittum must be able to
+    tell each from ordinary content. Keys and passwords must be at least `SECRET_LENGTH` characters
+    long, not a common password, and not part of what Kittum itself sends (its name, the
+    User-Agent, the stand-ins the scrub writes), each in any letter case. The contact address must
+    not be part of what Kittum itself sends. Whether a value is part of what Kittum sends is asked
+    of the same matcher.
 
     The server, the worker, the CLI, and recording refuse to start otherwise: this raises
     `ConfigurationError` naming the setting and the rule."""
-    own = ("kittum", user_agent(), CONTACT_PLACEHOLDER, REDACTED, REPLAY_PREFIX)
+    own = (
+        "kittum",
+        user_agent(),
+        CONTACT_PLACEHOLDER,
+        quote(CONTACT_PLACEHOLDER, safe=""),
+        REDACTED,
+        quote(REDACTED, safe=""),
+        REPLAY_PREFIX,
+    )
     for name, value in _named_secrets(settings):
         if (
             len(value) >= SECRET_LENGTH
@@ -197,6 +205,13 @@ def check_secrets(settings: Settings) -> None:
             f"{name} must be at least {SECRET_LENGTH} characters long, not a common password,"
             " and not part of what Kittum itself sends, so that Kittum can tell it from ordinary"
             ' content; set a longer one (docs/sources.md, "Private values")'
+        )
+    if settings.contact_email and any(
+        PrivateValues([settings.contact_email]).holds(sent) for sent in own
+    ):
+        raise ConfigurationError(
+            "KITTUM_CONTACT_EMAIL must not be part of what Kittum itself sends, so that Kittum can"
+            ' tell it from the stand-ins it writes (docs/sources.md, "Private values")'
         )
 
 

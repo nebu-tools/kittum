@@ -114,9 +114,11 @@ the model servers' keys. Nothing Kittum caches, stores, records, or seals may ho
 
 Every configured key and password must be at least 12 characters long, not a common password, and
 not part of what Kittum itself sends (its name, the User-Agent, the stand-ins below), in any letter
-case. Kittum cannot tell a shorter or ordinary value from ordinary content. The server, the worker,
-the CLI, and recording refuse to start otherwise, with a message that names the setting and the
-rule. The dev and CI database password is `kittum-local-dev`.
+case. The contact address (`KITTUM_CONTACT_EMAIL`) must not be part of what Kittum itself sends
+either, so scrubbing never writes the configured address back out as a stand-in. Kittum cannot tell
+a shorter or ordinary value from ordinary content. The server, the worker, the CLI, and recording
+refuse to start otherwise, with a message that names the setting and the rule. The dev and CI
+database password is `kittum-local-dev`.
 
 ### Where values go
 
@@ -136,10 +138,11 @@ or a target that is not http or https is a source error. The attempt row lists e
 One matcher, used by the gateway's scrub, the recording checks, and the seal scan, recognises each
 value in exactly these spellings:
 
-- each character in either letter case, written literally, as `%XX` for each of its UTF-8 bytes
-  (hex digits in either case, whether or not the character needs encoding), as a JSON `\uXXXX`
-  escape, or as a JSON backslash escape (`\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`); `+` for
-  a space; the case and the spelling chosen independently for each character;
+- each character in either letter case (including multi-character case expansions such as `ß` to
+  `SS`, with each expanded character in either case), written literally, as `%XX` for each of its
+  UTF-8 bytes (hex digits in either case, whether or not the character needs encoding), as a JSON
+  `\uXXXX` escape, or as a JSON backslash escape (`\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`);
+  `+` for a space; the case and the spelling chosen independently for each character;
 - the base64 and base64url form of the value as configured, of the value all in lower case, and of
   the value all in upper case, at each of the three alignments it can take inside longer base64
   text. These forms are exact, because the case of a base64 character carries data.

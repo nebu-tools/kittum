@@ -87,8 +87,14 @@ def _seal(store: Harness, tmp_path: Path) -> tuple[Path, Id, ScreeningExporter]:
         clock=store.clock,
     )
     sealed = store.ledger.events(store.tx, project, after_seq=5)
-    assert [(e.type, e.payload["manifest_hash"]) for e in sealed] == [
-        ("ledger.bundle_sealed", bundle.manifest_hash)
+    assert [
+        (e.type, e.payload["manifest_hash"], e.payload["withheld_artifacts"]) for e in sealed
+    ] == [
+        (
+            "ledger.bundle_sealed",
+            bundle.manifest_hash,
+            {exporter.licensed: "licence forbids redistribution"},
+        )
     ]
     assert exporter.seen == [(project, 4)]
     return out, project, exporter
@@ -303,3 +309,23 @@ def test_a_bundle_with_a_private_value_in_any_file_is_not_sealed(
     assert refused.value.file in str(refused.value)
     assert not out.exists()
     assert [e.type for e in store.ledger.events(store.tx, project)] == ["test.event"] * 2
+
+
+def test_blank_withholding_reason_is_rejected_at_domain_boundaries(tmp_path: Path) -> None:
+    from pydantic import ValidationError
+
+    from kittum.report import RightsProfile
+
+    digest = sha256_hex(b"example")
+    for blank in ("", "   \n"):
+        with pytest.raises(ValidationError, match="must not be empty"):
+            RightsProfile(withhold_artifacts={digest: blank})
+        with pytest.raises(ValidationError, match="must not be empty"):
+            RightsProfile(withhold_sources={"embase": blank})
+
+    db = sqlite3.connect(":memory:")
+    writer = BundleWriter(db, FilesystemStore(tmp_path / "store"))
+    for blank in ("", "  \t"):
+        with pytest.raises(ValueError, match="withheld_reason must not be empty"):
+            writer.artifact(digest, withheld_reason=blank)
+    db.close()

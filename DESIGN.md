@@ -6,8 +6,7 @@ The supporting reference pages are:
 
 - [Sources](docs/sources.md) for search and enrichment sources.
 - [Document and model tools](docs/document-tools.md) for parsers, OCR, and models.
-- [Standards and regulation](docs/standards.md) for the mapping to PRISMA, RAISE, the EU AI Act,
-  GDPR, and quality frameworks.
+- [Standards](docs/standards.md) for the mapping to PRISMA, RAISE, and quality frameworks.
 
 Kittum's core does not depend on any jurisdiction. It rests on these principles:
 
@@ -48,11 +47,11 @@ The review follows a fixed shape:
 Searches go stale, and many review settings cap their age at submission, so a review usually ends
 with an update search. New scopes often arrive late, after screening has started.
 
-## Where the value is
+## Design choices
 
-The pipeline is commodity; the evidence layer is where the value is. Inference costs little next to reviewer time, so Kittum spends compute on recall and on
-verification, not on picking the cheapest model. Three corrections change what "evidence layer"
-means in practice.
+Model inference costs little next to reviewer time, so Kittum spends compute on recall and on
+verification rather than on minimizing model calls. Three data-model and statistical choices shape
+the system.
 
 **The unit of inclusion is the study, not the record.** A checker asks how many studies the
 relevant records belong to. Kittum keeps search records, reports, studies, and PDF files as
@@ -65,10 +64,10 @@ screened corpus. It does not rescreen everything.
 **Recall cannot be certified statistically at typical review scale.** Most search topics have tens
 of relevant records. If all 10 relevant records of a topic are found, the one-sided 95% lower
 confidence bound on recall is 74%. A miss rate below 2.5% at the same level needs at least 119
-relevant records with no misses. (Kittum states every bound as one-sided 95% Clopper-Pearson.) The
-honest pitch for AI screening is that it finds studies humans miss. It is not that it cuts the
-human reading load on critical topics. Workload savings are real only for large searches, such as
-indirect comparisons or broad sweeps over many scopes.
+relevant records with no misses. (Kittum states every bound as one-sided 95% Clopper-Pearson.) AI
+screening in Kittum therefore serves to catch studies humans miss, rather than to reduce human
+reading load on critical topics. Workload reductions apply only to large searches, such as indirect
+comparisons or broad sweeps over many scopes.
 
 ## Screening modes
 
@@ -883,8 +882,8 @@ requires. [Dependencies](docs/dependencies.md) has the evaluation of every depen
 
 ## Data protection and confidentiality
 
-Unpublished study reports can contain pseudonymized health data and trade secrets. The terms under
-which a review receives them often bind more tightly than GDPR.
+Unpublished study reports can contain pseudonymized health data and trade secrets, and the terms
+under which a review receives them often restrict sharing further.
 
 - Kittum does not decide which content may leave the deployment. It calls the model servers the
   deployment configures, local or hosted. Choosing them, and the terms behind a hosted API (EU
