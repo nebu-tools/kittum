@@ -23,12 +23,43 @@ export const short = (hash: string, digits = 16) =>
 const abbreviateHash = (hash: string) =>
   hash.length > 16 ? `${hash.slice(0, 8)}…${hash.slice(-8)}` : hash;
 
-/** Copies a full hash to the clipboard with a brief confirmation. */
+/** Copies text using the async Clipboard API when available, falling back to a temporary
+ * textarea selection. Returns true only when a copy actually succeeded. */
+async function writeToClipboard(value: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      // Fall through to the selection fallback below.
+    }
+  }
+  if (typeof document === "undefined" || !document.body) return false;
+  const area = document.createElement("textarea");
+  area.value = value;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  area.style.pointerEvents = "none";
+  document.body.appendChild(area);
+  try {
+    area.select();
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    area.remove();
+  }
+}
+
+/** Copies a full hash to the clipboard with a brief confirmation or failure notice. */
 function CopyHashButton({ value, label }: { value: string; label?: string }) {
-  const [copied, setCopied] = useState(false);
+  const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mounted = useRef(true);
   useEffect(
     () => () => {
+      mounted.current = false;
       if (timer.current) clearTimeout(timer.current);
     },
     [],
@@ -37,16 +68,25 @@ function CopyHashButton({ value, label }: { value: string; label?: string }) {
     <button
       type="button"
       aria-label={label ? `Copy full ${label}` : "Copy full hash"}
-      className="flex-none text-xs text-petrol underline decoration-petrol/40 underline-offset-2 hover:decoration-petrol"
+      className={`flex-none text-xs underline underline-offset-2 ${
+        status === "failed"
+          ? "text-exclude decoration-exclude/50 hover:decoration-exclude"
+          : "text-petrol decoration-petrol/40 hover:decoration-petrol"
+      }`}
       onClick={() => {
-        void Promise.resolve(navigator.clipboard?.writeText(value)).then(() => {
-          setCopied(true);
+        void writeToClipboard(value).then((ok) => {
+          if (!mounted.current) return;
+          setStatus(ok ? "copied" : "failed");
           if (timer.current) clearTimeout(timer.current);
-          timer.current = setTimeout(() => setCopied(false), 2000);
+          timer.current = setTimeout(() => {
+            if (mounted.current) setStatus("idle");
+          }, 2000);
         });
       }}
     >
-      <span aria-live="polite">{copied ? "Copied" : "Copy"}</span>
+      <span aria-live="polite">
+        {status === "copied" ? "Copied" : status === "failed" ? "Copy failed" : "Copy"}
+      </span>
     </button>
   );
 }

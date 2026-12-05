@@ -9,12 +9,12 @@ import {
 } from "@tanstack/react-router";
 import * as Effect from "effect/Effect";
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, test } from "vite-plus/test";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import { makeMockWorkbench } from "../../data/mock/index.ts";
 import type { ArtifactCheck, ModelCall } from "../../data/schema.ts";
-import { ModelCalls } from "./Evidence.tsx";
+import { CopyableHash, ModelCalls } from "./Evidence.tsx";
 import "../../styles.css";
 
 const REQUEST = "a".repeat(64);
@@ -91,4 +91,34 @@ test("a streamed response shows the model's reasoning and its answer", async () 
   await expect
     .element(response.getByLabelText("Response bytes"))
     .toMatchTextContent(/reasoning_content.*data: \[DONE\]/);
+});
+
+test("CopyableHash reports failure instead of Copied when clipboard access fails", async () => {
+  const originalClipboard = navigator.clipboard;
+  const originalExec = document.execCommand;
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: vi.fn().mockRejectedValue(new Error("denied")),
+    },
+  });
+  document.execCommand = vi.fn().mockReturnValue(false);
+  try {
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    const react = createRoot(container);
+    react.render(<CopyableHash value={REQUEST} label="request hash" />);
+    unmount = () => react.unmount();
+
+    const button = page.getByRole("button", { name: "Copy full request hash" });
+    await expect.element(button).toHaveTextContent("Copy");
+    await button.click();
+    await expect.element(button).toHaveTextContent("Copy failed");
+  } finally {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: originalClipboard,
+    });
+    document.execCommand = originalExec;
+  }
 });

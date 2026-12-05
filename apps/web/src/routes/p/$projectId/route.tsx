@@ -133,19 +133,26 @@ function Layout({ state, onSwitch }: { state: ProjectState; onSwitch: () => void
     );
   });
   const groups = new Set(nav.map((n) => n.group)).size;
+  const pathname = useLocation({ select: (l) => l.pathname });
   const [chord, setChord] = useState(false);
   const [help, setHelp] = useState(false);
-  const [ledgerOverride, setLedgerOverride] = useState<LedgerMarkState | null>(null);
-  const [ledgerTick, setLedgerTick] = useState(0);
+  const [ledgerOverride, setLedgerOverride] = useState<{
+    readonly gen: number;
+    readonly path: string;
+    readonly status: LedgerMarkState | null;
+  }>({ gen: 0, path: "", status: null });
   const { theme, toggle } = useTheme();
 
-  const notifyLedger = useCallback((status?: LedgerMarkState) => {
-    if (status) setLedgerOverride(status);
-    else {
-      setLedgerOverride(null);
-      setLedgerTick((t) => t + 1);
-    }
-  }, []);
+  const notifyLedger = useCallback(
+    (status?: LedgerMarkState) => {
+      setLedgerOverride((prev) => ({
+        gen: prev.gen + 1,
+        path: pathname,
+        status: status ?? null,
+      }));
+    },
+    [pathname],
+  );
 
   const contextState = useMemo(() => ({ ...state, notifyLedger }), [state, notifyLedger]);
 
@@ -218,9 +225,8 @@ function Layout({ state, onSwitch }: { state: ProjectState; onSwitch: () => void
             <LedgerMark
               projectId={state.project.id}
               actorId={state.me.actor_id}
+              path={pathname}
               override={ledgerOverride}
-              refreshTick={ledgerTick}
-              onFetched={() => setLedgerOverride(null)}
             />
           ) : null}
           <Identity member={state.me} onSwitch={onSwitch} />
@@ -544,40 +550,53 @@ function IdentityPicker({
 function LedgerMark({
   projectId,
   actorId,
+  path,
   override,
-  refreshTick,
-  onFetched,
 }: {
   projectId: string;
   actorId: string;
-  override: LedgerMarkState | null;
-  refreshTick: number;
-  onFetched: () => void;
+  path: string;
+  override: {
+    readonly gen: number;
+    readonly path: string;
+    readonly status: LedgerMarkState | null;
+  };
 }) {
   const { workbench } = Route.useRouteContext();
   // Checked again on every screen change and whenever Audit verifies the chain again.
-  const path = useLocation({ select: (l) => l.pathname });
-  const [fetched, setFetched] = useState<LedgerMarkState | null>(null);
+  // An explicit status from `notifyLedger(status)` advances `override.gen`, cancelling any
+  // in-flight header fetch so a slower older response can never overwrite the newer result.
+  const samePathOverride = override.path === path ? override.status : null;
+  const [fetched, setFetched] = useState<{
+    readonly gen: number;
+    readonly path: string;
+    readonly status: LedgerMarkState | null;
+  } | null>(null);
   useEffect(() => {
+    if (samePathOverride) return;
     let live = true;
+    const gen = override.gen;
     run(workbench.ledger({ projectId, as: actorId })).then(
       (l) => {
         if (!live) return;
         setFetched({
-          ok: l.ok,
-          seq: l.ok ? (l.checked_through_seq ?? null) : (l.verify?.first_bad_seq ?? null),
+          gen,
+          path,
+          status: {
+            ok: l.ok,
+            seq: l.ok ? (l.checked_through_seq ?? null) : (l.verify?.first_bad_seq ?? null),
+          },
         });
-        onFetched();
       },
-      () => live && setFetched(null),
+      () => live && setFetched({ gen, path, status: null }),
     );
     return () => {
       live = false;
     };
-    // onFetched is a stable setter wrapper.
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [workbench, projectId, actorId, path, refreshTick]);
-  const ledger = override ?? fetched;
+  }, [workbench, projectId, actorId, path, override.gen, samePathOverride]);
+  const freshFetch =
+    fetched && fetched.gen === override.gen && fetched.path === path ? fetched.status : null;
+  const ledger = samePathOverride ?? freshFetch ?? override.status ?? fetched?.status ?? null;
   if (!ledger) return null;
   return (
     <Link
