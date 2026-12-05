@@ -7,15 +7,32 @@ import { Popover } from "@base-ui/react/popover";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
-import { active, EMPTY, filtered, toggleSort, valuesOf } from "./grid.ts";
-import type { Column, Filter, ViewState } from "./grid.ts";
+import { active, EMPTY, filtered, headings, toggleSort, valuesOf } from "./grid.ts";
+import type { Column, Filter, Heading, ViewState } from "./grid.ts";
 
 const ROW = 30;
 const HEADER = 34;
 
-/** The height the grid needs for its rows: a sheet that holds a few rows ends at the last one
- * (a scrollbar's room included), and a long one scrolls inside its frame. */
-export const gridHeight = (rows: number) => HEADER + (rows > 0 ? rows * ROW : 72) + 16;
+/** The height the grid needs for its lines (rows and group headings): a sheet that holds a few
+ * ends at the last one (a scrollbar's room included), and a long one scrolls inside its frame. */
+export const gridHeight = (lines: number) => HEADER + (lines > 0 ? lines * ROW : 72) + 16;
+
+/** Where rows and group headings sit: each takes one line, a heading the line above its group's
+ * first row. */
+const layout = (heads: ReadonlyArray<Heading>) => ({
+  /** The line of row `index`. */
+  line: (index: number) => {
+    let before = 0;
+    for (const h of heads) if (h.at <= index) before++;
+    return index + before;
+  },
+  /** The first row at or after line `line`. */
+  rowAt: (line: number) => {
+    let before = 0;
+    for (const h of heads) if (h.at + before < line) before++;
+    return Math.max(0, line - before);
+  },
+});
 const OVERSCAN = 12;
 const MIN_WIDTH = 40;
 const MARK = 40;
@@ -93,6 +110,9 @@ export function Grid<R>({
   }));
   const lead = markable ? MARK : 0;
   const total = lead + shown.reduce((sum, c) => sum + c.width, 0);
+  const heads = useMemo(() => headings(rows, columns, state.sort), [rows, columns, state.sort]);
+  const { line, rowAt } = useMemo(() => layout(heads), [heads]);
+  const lines = rows.length + heads.length;
 
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -111,14 +131,16 @@ export function Grid<R>({
   useEffect(() => {
     const el = scroller.current;
     if (!el || selected === null) return;
-    const top = selected * ROW;
-    if (top < el.scrollTop) el.scrollTop = top;
+    const top = line(selected) * ROW;
+    // A group's first row brings its heading into view with it.
+    const from = heads.some((h) => h.at === selected) ? top - ROW : top;
+    if (from < el.scrollTop) el.scrollTop = from;
     else if (top + ROW > el.scrollTop + el.clientHeight - HEADER)
       el.scrollTop = top + ROW - (el.clientHeight - HEADER);
-  }, [selected]);
+  }, [selected, line, heads]);
 
-  const first = Math.max(0, Math.floor(scrollTop / ROW) - OVERSCAN);
-  const last = Math.min(rows.length, Math.ceil((scrollTop + height) / ROW) + OVERSCAN);
+  const first = Math.max(0, rowAt(Math.floor(scrollTop / ROW)) - OVERSCAN);
+  const last = Math.min(rows.length, rowAt(Math.ceil((scrollTop + height) / ROW)) + OVERSCAN);
 
   return (
     <div
@@ -163,7 +185,29 @@ export function Grid<R>({
           />
         ))}
       </div>
-      <div className="relative" style={{ width: total, height: rows.length * ROW }}>
+      <div className="relative" style={{ width: total, height: lines * ROW }}>
+        {heads.map((h, n) =>
+          h.at + h.count > first && h.at < last ? (
+            <div
+              key={`group-${h.label}`}
+              role="row"
+              className="absolute left-0 flex items-center border-b border-rule-strong bg-sheet-2"
+              style={{ top: (h.at + n) * ROW, height: ROW, width: total }}
+              data-testid="grid-group"
+            >
+              <div
+                role="gridcell"
+                aria-colspan={shown.length + (markable ? 1 : 0)}
+                className="sticky left-0 flex items-baseline gap-2 px-3 whitespace-nowrap"
+              >
+                <span className="font-semibold text-ink">{h.label}</span>
+                <span className="text-ink-2 tabular-nums">
+                  {h.count} {h.count === 1 ? "record" : "records"}
+                </span>
+              </div>
+            </div>
+          ) : null,
+        )}
         {rows.slice(first, last).map((row, offset) => {
           const index = first + offset;
           const isSelected = index === selected;
@@ -183,7 +227,7 @@ export function Grid<R>({
                     ? "bg-petrol-wash shadow-[inset_2px_0_0_var(--petrol)]"
                     : `${rowTone?.(row) ?? ""} hover:bg-sheet-2`
               } ${isMarked && isSelected ? "outline outline-1 -outline-offset-1 outline-petrol" : ""}`}
-              style={{ top: index * ROW, height: ROW, width: total }}
+              style={{ top: line(index) * ROW, height: ROW, width: total }}
               onMouseDown={(e) => {
                 if (e.shiftKey) e.preventDefault(); // no text selection on a range click
                 onSelect(index, { shift: e.shiftKey, toggle: e.ctrlKey || e.metaKey });
@@ -280,7 +324,7 @@ function HeaderCell<R>({
       role="columnheader"
       aria-sort={sort ? (sort.desc ? "descending" : "ascending") : "none"}
       className={`group relative flex flex-none items-center border-r border-rule-strong ${
-        sort ? "bg-petrol-wash" : ""
+        sort ? "bg-petrol-wash shadow-[inset_0_-2px_0_var(--petrol)]" : ""
       }`}
       style={{ width }}
       data-column={column.id}
@@ -301,7 +345,7 @@ function HeaderCell<R>({
         <span className="truncate">{column.short ?? column.header}</span>
         {sort ? (
           <span
-            className="flex flex-none items-center text-petrol"
+            className="flex flex-none items-center text-md leading-none font-bold text-petrol"
             aria-hidden="true"
             data-testid={`sorted-${column.id}`}
           >

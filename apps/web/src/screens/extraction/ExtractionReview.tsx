@@ -13,7 +13,7 @@ import { keyWords } from "../../lib/labels.ts";
 import { Help } from "../../ui/Help.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { useKeys } from "../../ui/keys.ts";
-import { ACCEPTED, Mark, PROPOSAL_STATUS, Status } from "../../ui/Status.tsx";
+import { ACCEPTED, Mark, PROPOSAL_STATUS, Status, VERDICTS } from "../../ui/Status.tsx";
 import { studyName, useStudyNames } from "../appraisal/studyNames.ts";
 import { PdfViewer } from "../pdf/PdfViewer.tsx";
 import type { PageHighlight, TextSelection } from "../pdf/PdfViewer.tsx";
@@ -91,6 +91,17 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [breakAt, setBreakAt] = useState<number | null>(null);
+  useEffect(() => {
+    let live = true;
+    run(workbench.ledger({ projectId: project.id, as: me.actor_id })).then(
+      (l) => live && setBreakAt(l.ok ? null : (l.verify?.first_bad_seq ?? null)),
+      () => live && setBreakAt(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [workbench, project.id, me.actor_id]);
   const clock = useClock();
   // On-screen time per source identity (field, path, and anchor or edited span), so time spent on
   // one source never counts for another.
@@ -207,9 +218,6 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
     row?.parentElement?.scrollIntoView({ block: "nearest" });
     row?.scrollIntoView({ block: "nearest" });
   }, [field?.id]);
-  const viewedMs = () =>
-    (viewed.current.get(sourceKey) ?? 0) +
-    (visible.current?.key === sourceKey ? clock.now() - visible.current.since : 0);
 
   /** The fields the list shows: with the filter on, the open ones and the one in hand. */
   const listed = (at: number) =>
@@ -225,19 +233,6 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
     setEditing(null);
     setNotice(null);
   };
-  /** The next value still to verify after the selected one, round to the start. */
-  const nextOpen = () => {
-    const n = review.fields.length;
-    for (let step = 1; step <= n; step++) {
-      const i = (selected + step) % n;
-      if (!fields[review.fields[i]!.id]?.accepted) {
-        setSelected(i);
-        setEditing(null);
-        setNotice(null);
-        return;
-      }
-    }
-  };
   const showOpen = (on: boolean) => {
     setFilter(on ? "open" : "all");
     if (on && fields[review.fields[selected]?.id ?? ""]?.accepted) {
@@ -247,31 +242,54 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
     setEditing(null);
   };
 
-  const accept = async ({ override = false }: { override?: boolean } = {}) => {
-    if (!field || !shown || busy) return;
-    if (state?.accepted) {
+  const accept = async ({
+    override = false,
+    targetField = field,
+  }: { override?: boolean; targetField?: ReviewField | undefined } = {}) => {
+    const f = targetField;
+    if (!f || busy) return;
+    const isCurrent = f.id === field?.id;
+    const s = fields[f.id];
+    const p = proposal(f, s);
+    if (!p) return;
+    if (s?.accepted) {
       setNotice("This value is accepted already.");
       return;
     }
-    if (status === "differ" && !state?.picked && !editing) {
+    const fStatus = agreement(f);
+    const fEditing = isCurrent ? editing : null;
+    if (fStatus === "differ" && !s?.picked && !fEditing) {
+      if (!isCurrent) setSelected(review.fields.indexOf(f));
       setNotice("The paths disagree. Pick one with 1 or 2 after checking both sources.");
       return;
     }
-    if (!sourceBoxes) {
+    const fSource = p.anchor_ids.map((id) => anchors.get(id)).find(Boolean);
+    const fEdited = fEditing?.selection ?? s?.edited ?? null;
+    const fSourceBoxes = fEdited?.boxes ?? fSource?.boxes;
+    if (!fSourceBoxes) {
+      if (!isCurrent) setSelected(review.fields.indexOf(f));
       setNotice(
         "This value has no source on the page. Select the value on the page and press e to edit it with its span.",
       );
       return;
     }
-    const failed = editing ? [] : failedChecks(shown);
+    const failed = fEditing ? [] : failedChecks(p);
     if (failed.length && !override) {
+      if (!isCurrent) setSelected(review.fields.indexOf(f));
       setNotice(
         `A check failed. ${failed.join(" ")} Compare the value with the source. Press o to accept it anyway, or edit it.`,
       );
       return;
     }
-    const ms = viewedMs();
+    const fKey = `${f.id}|${p.path}|${fEdited ? `edit:${fEdited.start}-${fEdited.end}` : (fSource?.id ?? "none")}`;
+    const ms =
+      (viewed.current.get(fKey) ?? 0) +
+      (visible.current?.key === fKey ? clock.now() - visible.current.since : 0);
     if (ms < VIEW_MS) {
+      if (!isCurrent) {
+        setSelected(review.fields.indexOf(f));
+        setEditing(null);
+      }
       setNotice("Look at the highlighted source before accepting.");
       setNudge((n) => n + 1);
       return;
@@ -282,15 +300,15 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
         workbench.accept({
           projectId: project.id,
           as: me.actor_id,
-          fieldId: field.id,
-          path: shown.path,
-          edit: editing
+          fieldId: f.id,
+          path: p.path,
+          edit: fEditing
             ? {
-                value: editing.value.trim(),
-                start: editing.selection.start,
-                end: editing.selection.end,
-                quote: editing.selection.quote,
-                boxes: editing.selection.boxes,
+                value: fEditing.value.trim(),
+                start: fEditing.selection.start,
+                end: fEditing.selection.end,
+                quote: fEditing.selection.quote,
+                boxes: fEditing.selection.boxes,
               }
             : null,
           sourceViewedMs: Math.round(ms),
@@ -299,17 +317,17 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
       );
       setFields((all) => ({
         ...all,
-        [field.id]: {
-          ...all[field.id]!,
+        [f.id]: {
+          ...all[f.id]!,
           accepted: acceptance.path,
           value: acceptance.edited ? acceptance.value : null,
-          edited: editing?.selection ?? null,
+          edited: fEditing?.selection ?? null,
           acceptance,
         },
       }));
       setEditing(null);
       setNotice(null);
-      move(1);
+      if (isCurrent) move(1);
     } catch (e) {
       setNotice(
         e instanceof WorkbenchError ? e.message : "Kittum did not accept the value. Try again.",
@@ -517,10 +535,14 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
 
   const done = review.fields.filter((f) => fields[f.id]?.accepted).length;
   const open = review.fields.length - done;
+  const unverifiedCount =
+    breakAt === null
+      ? 0
+      : review.fields.filter((f) => {
+          const seq = fields[f.id]?.acceptance?.event_seq;
+          return seq != null && seq >= breakAt;
+        }).length;
   const names = new Map(project.members.map((m) => [m.actor_id, m.display_name]));
-  const paths = review.run.model_identity
-    ? `Janus and the LLM path (${review.run.model_identity})`
-    : "the Janus path only";
   const dataCut = field?.key.data_cut ?? review.fields[0]?.key.data_cut;
   const valueNow = (f: ReviewField) => {
     const s = fields[f.id];
@@ -546,7 +568,7 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
     `${f.labels.endpoint}, ${f.labels.arm} · ${f.labels.timepoint.toLowerCase()}: ${quantityLabel(f)}`;
 
   return (
-    <div className="grid h-full grid-cols-[minmax(760px,50%)_minmax(0,1fr)]">
+    <div className="grid h-full grid-cols-[minmax(480px,54%)_minmax(0,1fr)]">
       <section className="flex min-h-0 flex-col bg-paper" aria-label="Extracted fields">
         <header className="px-6 pt-3 pb-3">
           <Link
@@ -569,7 +591,14 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
             </p>
           ) : null}
           <p className="mt-1 text-sm text-ink-2">
-            Read by {paths}
+            Read by{" "}
+            {review.run.model_identity ? (
+              <span title={`The LLM path ran on ${review.run.model_identity}`}>
+                Janus and the LLM path
+              </span>
+            ) : (
+              "the Janus path only"
+            )}
             {review.run.completed_at ? ` on ${formatDateTime(review.run.completed_at)}` : ""}.
             {dataCut ? ` Data cut: ${keyWords(dataCut).toLowerCase()}.` : ""}
           </p>
@@ -581,18 +610,11 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
             >
               {done} of {review.fields.length} accepted
             </span>
-            {open > 0 ? (
-              <>
-                <ToVerify>{`${open} to verify`}</ToVerify>
-                <Button size="sm" kind="quiet" onClick={nextOpen}>
-                  Next to verify
-                </Button>
-              </>
-            ) : (
+            {open === 0 ? (
               <span className="text-sm">
                 <Status term={ACCEPTED}>Every value accepted</Status>
               </span>
-            )}
+            ) : null}
             <span
               className="ml-auto inline-flex overflow-hidden rounded-[4px] border border-rule-strong text-sm"
               role="group"
@@ -681,9 +703,20 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
         {/* The working surface: the values, raised off the page. */}
         {/* The sheet ends at its last row; it scrolls only when the rows outgrow the screen. */}
         <div className="mx-4 flex min-h-0 flex-col overflow-hidden rounded-[6px] bg-raised shadow-raised">
-          <div ref={list} className="min-h-0 overflow-y-auto" data-testid="fields">
+          {unverifiedCount > 0 ? (
+            <p
+              className="flex items-center gap-2 border-b border-rule bg-sheet px-4 py-2 text-sm text-exclude"
+              data-testid="extraction-ledger-note"
+            >
+              <Mark term={VERDICTS.not_met} />
+              The ledger&rsquo;s hash chain breaks at event {breakAt}. {unverifiedCount} accepted{" "}
+              {unverifiedCount === 1 ? "value was" : "values were"} recorded after it, so{" "}
+              {unverifiedCount === 1 ? "its" : "their"} acceptance history cannot be verified.
+            </p>
+          ) : null}
+          <div ref={list} className="min-h-0 overflow-auto" data-testid="fields">
             <div
-              className={`sticky top-0 z-10 grid h-8 ${COLUMNS} items-center gap-3 border-b border-rule bg-raised px-6 text-xs font-semibold text-ink-2`}
+              className={`sticky top-0 z-10 grid min-h-8 ${COLUMNS} items-center gap-2 border-b border-rule bg-raised px-4 py-1 text-xs font-semibold whitespace-nowrap text-ink-2`}
             >
               <span>Arm · timepoint</span>
               <span>Quantity</span>
@@ -693,7 +726,7 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
             </div>
             {groups.map((group) => (
               <section key={`${group.endpoint}-${group.set}`} className="pb-1">
-                <h2 className="sticky top-8 z-[5] flex items-baseline gap-2 bg-raised px-6 pt-3 pb-1 text-md font-semibold">
+                <h2 className="sticky top-8 z-[5] flex items-baseline gap-2 bg-raised px-4 pt-3 pb-1 text-md font-semibold">
                   {group.endpoint}
                   <span
                     className="rounded-full bg-sheet-2 px-2 text-xs font-normal text-ink-2"
@@ -705,6 +738,10 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
                 {group.fields.map((f) => {
                   const isSelected = f.id === field?.id;
                   const s = fields[f.id];
+                  const unverified =
+                    breakAt !== null &&
+                    s?.acceptance?.event_seq != null &&
+                    s.acceptance.event_seq >= breakAt;
                   return (
                     <div key={f.id} className="scroll-mt-[72px]">
                       <FieldRow
@@ -722,10 +759,14 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
                           extraQuotes: s?.edited ? [s.edited.quote] : [],
                         })}
                         selected={isSelected}
+                        busy={busy}
+                        unverified={unverified}
+                        breakAt={breakAt}
                         onSelect={() => {
                           setSelected(review.fields.indexOf(f));
                           setEditing(null);
                         }}
+                        onAccept={() => void accept({ targetField: f })}
                         rowRef={(el) => {
                           if (el) rows.current.set(f.id, el);
                           else rows.current.delete(f.id);
@@ -850,8 +891,10 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
   );
 }
 
-// Arm and timepoint get the room: they tell two rows apart. Paths and the policy are icons.
-const COLUMNS = "grid-cols-[minmax(10rem,18rem)_minmax(9rem,1fr)_8rem_7.5rem_6.5rem]";
+// Every column keeps readable widths; at 1280px all five fit with no horizontal scroll, and
+// narrower viewports scroll horizontally instead of breaking words mid-word or clipping Review.
+const COLUMNS =
+  "min-w-[560px] grid-cols-[minmax(8rem,1.35fr)_minmax(7.5rem,1.15fr)_minmax(5.5rem,0.9fr)_minmax(6.2rem,auto)_minmax(6.5rem,auto)]";
 
 function FieldRow({
   field,
@@ -860,7 +903,11 @@ function FieldRow({
   shown,
   facts,
   selected,
+  busy,
+  unverified,
+  breakAt,
   onSelect,
+  onAccept,
   rowRef,
 }: {
   field: ReviewField;
@@ -869,7 +916,11 @@ function FieldRow({
   shown: Proposal | undefined;
   facts: EstimateFacts;
   selected: boolean;
+  busy: boolean;
+  unverified: boolean;
+  breakAt: number | null;
   onSelect: () => void;
+  onAccept: () => void;
   rowRef: (el: HTMLElement | null) => void;
 }) {
   const status = agreement(field);
@@ -880,6 +931,8 @@ function FieldRow({
   const where = `${field.labels.arm} · ${field.labels.timepoint.toLowerCase()}`;
   // Two readings to choose from: both in the value cell, the taken one in ink.
   const choose = status === "differ" && !state?.accepted && !own;
+  const llmWaits =
+    field.agreement === "llm_only" && field.spec.policy === "critical" && !state?.accepted;
   return (
     <div
       ref={rowRef}
@@ -888,9 +941,12 @@ function FieldRow({
       data-testid="field-row"
       data-field-id={field.id}
       onClick={onSelect}
-      className={`grid cursor-default scroll-mt-[72px] scroll-mb-1 ${COLUMNS} items-center gap-2.5 border-b border-rule/60 px-6 py-1.5 text-md ${selected ? "bg-petrol-wash shadow-[inset_3px_0_0_var(--petrol)]" : "hover:bg-sheet-2"}`}
+      className={`grid cursor-default scroll-mt-[72px] scroll-mb-1 ${COLUMNS} items-center gap-2 border-b border-rule/60 px-4 py-1.5 text-md ${selected ? "bg-petrol-wash shadow-[inset_3px_0_0_var(--petrol)]" : "hover:bg-sheet-2"}`}
     >
-      <span className="break-words" title={`${where} (${field.key.arm} · ${field.key.timepoint})`}>
+      <span
+        className="min-w-0 break-words"
+        title={`${where} (${field.key.arm} · ${field.key.timepoint})`}
+      >
         {where}
       </span>{" "}
       <span
@@ -902,8 +958,11 @@ function FieldRow({
           <PolicyTag policy={field.spec.policy} />
         </span>
       </span>{" "}
-      <span className="text-right">
-        <span className="text-right whitespace-nowrap tabular-nums" data-testid="field-value">
+      <span
+        className="min-w-0 text-right"
+        title={value && unit ? `${value}${unitGap(unit)}${unit}` : undefined}
+      >
+        <span className="block break-words tabular-nums" data-testid="field-value">
           {choose ? (
             field.proposals.map((p, i) => (
               <span
@@ -921,12 +980,14 @@ function FieldRow({
             ))
           ) : (
             <>
-              {value ??
-                (shown ? (
-                  <Status term={PROPOSAL_STATUS[shown.status]} />
-                ) : (
-                  <span className="text-ink-3">Empty</span>
-                ))}
+              <span className="whitespace-nowrap">
+                {value ??
+                  (shown ? (
+                    <Status term={PROPOSAL_STATUS[shown.status]} />
+                  ) : (
+                    <span className="text-ink-3">Empty</span>
+                  ))}
+              </span>
               {value && unit ? (
                 <>
                   {unitGap(unit)}
@@ -937,28 +998,50 @@ function FieldRow({
           )}
         </span>
         {facts.interval ? (
-          <span className="block text-xs whitespace-nowrap text-ink-2">{facts.interval}</span>
+          <span className="block text-xs break-words text-ink-2">{facts.interval}</span>
         ) : null}
       </span>{" "}
-      <span className="narrow flex items-center gap-1.5 text-sm">
-        <Backing agreement={field.agreement} />
+      <span className="narrow flex min-w-0 items-center gap-1.5 text-sm">
+        <Backing agreement={field.agreement} waits={llmWaits} />
         {failed ? <Mark term={PROPOSAL_STATUS.invalid} title="A check failed" /> : null}
       </span>{" "}
-      <span className="text-sm">
+      <span className="min-w-0 text-sm">
         {state?.accepted ? (
-          <>
-            {/* Editing is how the value came about, not a review state of its own. */}
+          <span className="flex flex-col items-start gap-0.5">
             <span
               className="whitespace-nowrap"
               title={state.value !== null ? "Edited by hand, then accepted" : undefined}
             >
               <Status term={ACCEPTED}>
-                {state.value !== null ? "Accepted, edited" : "Accepted"}
+                {state.value !== null ? "Edited by hand" : "Accepted"}
               </Status>
             </span>
-          </>
+            {unverified ? (
+              <span
+                className="inline-flex items-center gap-1 text-xs whitespace-nowrap text-exclude"
+                data-testid="row-unverified"
+                title={`Recorded at ledger event ${state.acceptance?.event_seq}, after the hash chain broke at event ${breakAt}.`}
+              >
+                <Mark term={VERDICTS.not_met} />
+                Unverified
+              </span>
+            ) : null}
+          </span>
+        ) : status === "differ" && !state?.picked ? (
+          <ToVerify>Pick a path</ToVerify>
         ) : (
-          <ToVerify>{status === "differ" && !state?.picked ? "Pick a path" : "To verify"}</ToVerify>
+          <Button
+            size="sm"
+            kind="secondary"
+            disabled={busy}
+            data-testid="row-accept"
+            onClick={(e) => {
+              e.stopPropagation();
+              onAccept();
+            }}
+          >
+            Accept
+          </Button>
         )}
       </span>
     </div>

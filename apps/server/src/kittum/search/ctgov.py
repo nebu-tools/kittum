@@ -19,6 +19,15 @@ if TYPE_CHECKING:
 
 CTGOV_BASE = "https://clinicaltrials.gov/api/v2/studies"
 YEAR_PATTERN = re.compile(r"\b(19\d\d|20\d\d)\b")
+# A backslash before ASCII punctuation is a markdown escape (CommonMark, "Backslash escapes").
+MARKDOWN_ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
+
+
+def _plain(text: str) -> str:
+    """ClinicalTrials.gov serves its text fields as markdown, with punctuation escaped
+    ("\\[MT: Headspace\\]"). The record keeps the text a person reads ("[MT: Headspace]"), so
+    reviewers, the judge, and `find_quote` all see the same characters at the same offsets."""
+    return MARKDOWN_ESCAPE.sub(r"\1", text)
 
 
 def _parse_study(study: dict[str, Any], raw_hash: Sha256, ordinal: int) -> SourceRecord:
@@ -26,9 +35,10 @@ def _parse_study(study: dict[str, Any], raw_hash: Sha256, ordinal: int) -> Sourc
     ident = proto.get("identificationModule", {})
     nct_id = ident.get("nctId", "")
 
-    title = ident.get("briefTitle") or ident.get("officialTitle") or ""
+    title = _plain(ident.get("briefTitle") or ident.get("officialTitle") or "")
     desc = proto.get("descriptionModule", {})
-    abstract = desc.get("briefSummary")
+    summary = desc.get("briefSummary")
+    abstract = _plain(summary) if summary is not None else None
 
     status_mod = proto.get("statusModule", {})
     overall_status = status_mod.get("overallStatus")

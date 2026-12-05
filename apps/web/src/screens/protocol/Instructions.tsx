@@ -90,7 +90,7 @@ export function Instructions({
   return (
     <section
       id={`form-instructions-${topic.id}`}
-      className="mt-7 scroll-mt-8"
+      className="mt-7"
       data-testid="instructions"
       aria-label="Screening instructions"
     >
@@ -344,11 +344,7 @@ function Bench({ topic, source }: { topic: Topic; source: () => ProtocolSource }
   if (!seesLeadData) return null;
   if (stages.length === 0) {
     return (
-      <p
-        id={`bench-${topic.id}`}
-        className="mt-4 scroll-mt-8 text-sm text-ink-2"
-        data-testid="bench"
-      >
+      <p id={`bench-${topic.id}`} className="mt-4 text-sm text-ink-2" data-testid="bench">
         Test bench: open a screening stage for this topic first. The bench tries the instructions on
         its known includes and on records people have decided.
       </p>
@@ -373,7 +369,7 @@ function Bench({ topic, source }: { topic: Topic; source: () => ProtocolSource }
   return (
     <div
       id={`bench-${topic.id}`}
-      className="mt-5 min-w-0 scroll-mt-8 rounded-[4px] bg-sheet-2 px-4 py-3"
+      className="mt-5 min-w-0 rounded-[4px] bg-sheet-2 px-4 py-3"
       data-testid="bench"
     >
       <h4 className="text-sm font-semibold">

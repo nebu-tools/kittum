@@ -91,16 +91,39 @@ test("a targeted search: a pool screens, and a second opinion settles an unsure 
       "A confounder search for our own model.",
     );
     await mode.getByRole("button", { name: "Documented SLR" }).click();
-    const modes = mode.getByRole("radiogroup", { name: "Screening mode" });
-    await expect(modes.getByRole("radio", { checked: true })).toHaveValue("M1");
+    await expect(mode.getByTestId("mode-chosen")).toContainText("Two screeners");
     await expect(mode.getByRole("button", { name: "Documented SLR" })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
     await expect(mode.getByLabel("Why this mode")).toHaveCount(0);
+    await mode.getByRole("button", { name: "Change screening mode" }).click();
+    const modes = mode.getByRole("radiogroup", { name: "Screening mode" });
+    await expect(modes.getByRole("radio", { checked: true })).toHaveValue("M1");
     await mode.getByRole("button", { name: "Targeted search" }).click();
     await expect(modes.getByRole("radio", { checked: true })).toHaveValue("S");
     await expect(modes.getByRole("radio", { name: /^Pool of screeners/ })).toBeChecked();
+
+    // Jumping from "On this form" puts the section and its first field label completely below
+    // both the Form/YAML toolbar and the sticky top fade.
+    const formNav = page.getByRole("navigation", { name: "Parts of the form" });
+    await formNav.getByRole("link", { name: "Outcomes" }).click();
+    const geometry = await page.evaluate(() => {
+      const bar = document.querySelector("[role=tablist]")?.closest(".border-b");
+      const cover = document.querySelector("[data-form-cover]");
+      const heading = document.getElementById("form-outcomes");
+      const label = heading?.parentElement?.querySelector("#form-outcomes ~ * label");
+      return {
+        barBottom: bar?.getBoundingClientRect().bottom ?? 0,
+        coverBottom: cover?.getBoundingClientRect().bottom ?? 0,
+        headingTop: heading?.getBoundingClientRect().top ?? -1,
+        labelTop: label?.getBoundingClientRect().top ?? -1,
+      };
+    });
+    expect(geometry.headingTop).toBeGreaterThanOrEqual(geometry.barBottom);
+    expect(geometry.headingTop).toBeGreaterThanOrEqual(geometry.coverBottom);
+    expect(geometry.labelTop).toBeGreaterThanOrEqual(geometry.barBottom);
+    expect(geometry.labelTop).toBeGreaterThanOrEqual(geometry.coverBottom);
   });
 
   await test.step("the lead opens screening with a pool of two and the AI shown before", async () => {
@@ -139,11 +162,26 @@ test("a targeted search: a pool screens, and a second opinion settles an unsure 
     // The worker reads as it goes; once it has, the reading is on screen before the decision.
     await expect(page.getByTestId("ai-before")).toBeVisible({ timeout: 90_000 });
     unsure = (await title.textContent()) ?? "";
+    // Scroll down on the current abstract, then decide: the next record must open at its top.
+    const originalViewport = page.viewportSize();
+    await page.setViewportSize({ width: 1280, height: 420 });
+    const scrolledDown = await page.evaluate(() => {
+      const pane = document.querySelector<HTMLElement>("[data-testid=record-scroll]");
+      if (!pane) return 0;
+      pane.scrollTop = pane.scrollHeight;
+      return pane.scrollTop;
+    });
+    expect(scrolledDown).toBeGreaterThan(0);
     await page.keyboard.press("f");
     await page.keyboard.type("Are these patients smokers?");
     await page.keyboard.press("Enter");
     await page.keyboard.press("i");
     await expect(title).not.toHaveText(unsure);
+    const nextScrollTop = await page.evaluate(
+      () => document.querySelector<HTMLElement>("[data-testid=record-scroll]")?.scrollTop ?? -1,
+    );
+    expect(nextScrollTop).toBe(0);
+    if (originalViewport) await page.setViewportSize(originalViewport);
   });
 
   await test.step("Jun sees Sam's decision and comment first, and settles the record", async () => {

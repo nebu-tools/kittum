@@ -238,6 +238,14 @@ describe("acting on a group", () => {
       .element(page.getByRole("gridcell", { name: "No quote: exclude on 1 Advanced BTC" }).first())
       .toBeVisible();
 
+    // Before the first tick, the bulk bar is already visible and disabled.
+    await expect
+      .element(page.getByTestId("bulk-count"))
+      .toHaveTextContent("Select rows to decide together");
+    await expect
+      .element(page.getByTestId("bulk-bar").getByRole("button", { name: /^Include/ }))
+      .toBeDisabled();
+
     // A row's checkbox selects it without opening it; selected rows that share a proposal get
     // that proposal as a named action.
     await page.getByRole("row").nth(8).getByRole("checkbox").click();
@@ -254,7 +262,9 @@ describe("acting on a group", () => {
       .element(page.getByRole("button", { name: "Include 2 records, as the AI proposes" }))
       .toBeVisible();
     await press("Escape");
-    await expect.element(page.getByTestId("bulk-bar")).not.toBeInTheDocument();
+    await expect
+      .element(page.getByTestId("bulk-count"))
+      .toHaveTextContent("Select rows to decide together");
 
     // Every row selected: accepting the AI's proposals leaves out the three with no quote and
     // the five includes with an unclear criterion, unless the screener adds them.
@@ -280,26 +290,28 @@ describe("acting on a group", () => {
     await press("Escape");
 
     // The chips count each group in two rows: what can be decided together, and what a person
-    // reads one by one, as two counted selectors (the unclear includes by criterion, and the
-    // exclusions with no quote).
+    // reads one by one, both using the same chip control.
     const chips = page.getByTestId("chips-together");
-    const unclearOn = page.getByRole("combobox", { name: "Unclear on criterion" });
-    const noQuote = page.getByRole("combobox", { name: "No quote, exclude on criterion" });
+    const each = page.getByTestId("chips-each");
+    const unclearChip = each.getByRole("button", { name: "Unclear: 4 RCT (5)" });
+    const noQuoteChip = each.getByRole("button", {
+      name: "No quote: exclude on 1 Advanced BTC (3)",
+    });
     await expect
       .element(chips.getByRole("button", { name: "Include, all criteria met (13)" }))
       .toBeVisible();
-    await expect.element(noQuote).toMatchTextContent("1 Advanced BTC (3)");
-    await expect.element(unclearOn).toMatchTextContent("4 RCT (5)");
+    await expect.element(noQuoteChip).toBeVisible();
+    await expect.element(unclearChip).toBeVisible();
 
     // An include with an unclear criterion is a group of its own: a person reads each.
-    await userEvent.selectOptions(unclearOn, "Unclear: 4 RCT");
+    await unclearChip.click();
     await expect.element(count()).toMatchTextContent("5 of 28 records");
     const unclearBar = page.getByTestId("group-bar");
     await expect.element(unclearBar).toMatchTextContent("criterion as unclear");
     await expect
       .element(unclearBar.getByRole("button", { name: /^Include these/ }))
       .not.toBeInTheDocument();
-    await userEvent.selectOptions(unclearOn, "");
+    await unclearChip.click();
     await expect.element(count()).toMatchTextContent("28 records");
     // The clear includes have the group's action.
     await chips.getByRole("button", { name: "Include, all criteria met (13)" }).click();
@@ -309,7 +321,7 @@ describe("acting on a group", () => {
     await chips.getByRole("button", { name: "Include, all criteria met (13)" }).click();
 
     // A group with no quote offers only to screen its records one by one.
-    await userEvent.selectOptions(noQuote, "No quote: exclude on 1 Advanced BTC");
+    await noQuoteChip.click();
     const bar = page.getByTestId("group-bar");
     await expect.element(bar).toMatchTextContent("3 to decide");
     await expect
@@ -408,11 +420,16 @@ describe("the methods lead's table", () => {
       .element(page.getByText(/^The AI reads the stage again with version/))
       .toBeVisible();
 
-    // The disagreements: a quiet flag in their own column, first in the table, and a chip in
-    // full words; who made them shows in the next chips.
+    // The disagreements: grouped by kind under "Against the AI", with a quiet mark in each row,
+    // and a chip in full words; who made them shows in the next chips.
     await expect.element(page.getByTestId("sorted-ai_disagrees")).toHaveTextContent("↑");
-    await expect.element(firstRow()).toMatchTextContent("≠ AI");
-    await expect.element(firstRow()).toMatchTextContent("Include");
+    await expect
+      .element(page.getByTestId("grid-group").first())
+      .toMatchTextContent("People include, the AI excludes");
+    // Two group heading rows precede the data rows in the DOM (disagreements, then the rest).
+    const firstDataRow = page.getByRole("row").nth(3);
+    await expect.element(firstDataRow).toMatchTextContent("≠ AI excludes");
+    await expect.element(firstDataRow).toMatchTextContent("Include");
     await page.getByRole("button", { name: "People include, the AI excludes (7)" }).click();
     await expect.element(count()).toMatchTextContent("7 of 28 records");
     // Who made them is one click away, under More filters.
@@ -420,7 +437,8 @@ describe("the methods lead's table", () => {
     await expect
       .element(page.getByTestId("chips-by").getByRole("button", { name: "Sam Okafor (7)" }))
       .toBeVisible();
-    await page.getByRole("row").nth(1).click();
+    // Filtered to one group: one group heading row precedes the data rows.
+    await page.getByRole("row").nth(2).click();
     const detail = page.getByTestId("row-detail");
     await expect.element(detail).toMatchTextContent("Sam Okafor");
     await expect.element(detail).toMatchTextContent("Exclude on 4 RCT");

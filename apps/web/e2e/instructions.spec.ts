@@ -112,7 +112,7 @@ test("screening instructions: the prompt, bulk decisions, the bench, and a re-ju
     await shoot(page, "instructions-2-marked");
     await page.keyboard.press("Shift+I");
     await expect(page.getByText(/^Included 3 records, one decision each/)).toBeVisible();
-    await expect(page.getByTestId("bulk-bar")).toHaveCount(0);
+    await expect(page.getByTestId("bulk-count")).toHaveText("Select rows to decide together");
     await expect(page.getByTestId("row-count")).toContainText("3 decided");
   });
 

@@ -18,13 +18,12 @@ not a block. A complete topic's
 reviewer never learns which records are known includes, as they are what sentinels are made of.
 """
 
-import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from kittum.core import Id, Record
-from kittum.corpus import known_pool_refs, latest_revision, reports
+from kittum.corpus import known_pool_refs
 from kittum.judge import CriterionVerdict
 from kittum.people import members
 from kittum.protocol import (
@@ -181,8 +180,6 @@ def screening_table(
         raise NotAssigned(
             f"actor {viewer_id} neither screens this stage nor is a methods lead who sees it"
         )
-    spelled = _spelled_authors(tx, project_id)
-    rows = [_respelled(r, spelled.get(r.ref)) for r in rows]
     # Known includes: the topic's reference set and its known pool (the papers the team has).
     shown = view == "lead" or documentation == "working"
     pool = known_pool_refs(tx, project_id, row["topic_id"]) if shown else None
@@ -231,41 +228,6 @@ class _Row:
     ref: str  # the item reference, kept on the server
     facts: RecordFacts
     row: TableRow
-
-
-def _folded(authors: tuple[str, ...]) -> tuple[str, ...]:
-    """Author names without accents or case, to tell one spelling of a list from another."""
-    return tuple(
-        "".join(c for c in unicodedata.normalize("NFKD", a) if not unicodedata.combining(c))
-        .casefold()
-        .strip()
-        for a in authors
-    )
-
-
-def _spelled_authors(tx: Tx, project_id: Id) -> dict[str, tuple[str, ...]]:
-    """Each report's author list as its records spell it with the most accents ("López-Durán"
-    where one export wrote "Lopez-Duran"), as the corpus and studies screens show it."""
-    revision = latest_revision(tx, project_id)
-    if revision is None:
-        return {}
-    out: dict[str, tuple[str, ...]] = {}
-    for report in reports(tx, project_id, revision.id):
-        lists = [tuple(r.authors) for r in report.records if r.authors]
-        if lists:
-            out[str(report.report_id)] = max(
-                lists, key=lambda a: sum(not c.isascii() for c in "".join(a))
-            )
-    return out
-
-
-def _respelled(row: _Row, spelled: tuple[str, ...] | None) -> _Row:
-    """The row with the accented spelling of its authors, where it names the same people."""
-    if not spelled or tuple(row.row.authors) == spelled:
-        return row
-    if _folded(tuple(row.row.authors)) != _folded(spelled):
-        return row
-    return _Row(row.ref, row.facts, row.row.model_copy(update={"authors": spelled}))
 
 
 def _reading(raw: dict[str, Any] | None, flags: list[str] | None = None) -> Reading | None:

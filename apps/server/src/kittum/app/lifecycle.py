@@ -63,7 +63,7 @@ from kittum.screening import (
 from kittum.search import list_executions, parse_export
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from kittum.app.context import AppContext
     from kittum.db import Tx
@@ -71,6 +71,7 @@ if TYPE_CHECKING:
     from kittum.ledger import Ledger
     from kittum.protocol import Stage
     from kittum.screening import RevealSetting, Screening
+    from kittum.search import SourceRecord
     from kittum.storage import ArtifactStore
 
 PROJECT_CREATED = "project.created"
@@ -395,11 +396,21 @@ def import_pool_file(
     )
 
 
+def _authors(best: SourceRecord, records: Sequence[SourceRecord]) -> tuple[str, ...]:
+    """A report's authors as its records spell them with the most accents: "López-Durán A" where
+    another export of the same report wrote "Lopez-Duran A". The records are one report, so the
+    lists name the same people; between equal spellings the shown occurrence's own list wins."""
+    lists = [tuple(r.authors) for r in (best, *records) if r.authors]
+    if not lists:
+        return ()
+    return max(lists, key=lambda names: sum(not c.isascii() for c in "".join(names)))
+
+
 def corpus_records(tx: Tx, project_id: Id) -> list[ScreeningRecord]:
     """One screening record per report of the newest identity revision, in search order.
 
     A report found by several searches shows the occurrence with the longest abstract, with the
-    registry IDs and publication types of all of them.
+    registry IDs and publication types of all of them and the authors in their accented spelling.
     """
     revision = latest_revision(tx, project_id)
     if revision is None:
@@ -423,8 +434,7 @@ def corpus_records(tx: Tx, project_id: Id) -> list[ScreeningRecord]:
                     registry_ids=tuple(
                         dict.fromkeys(i for r in report.records for i in r.registry_ids)
                     ),
-                    authors=best.authors
-                    or next((r.authors for r in report.records if r.authors), ()),
+                    authors=_authors(best, report.records),
                 ),
             )
         )

@@ -444,6 +444,7 @@ export function Assistant({
       {/* The page's top edge fades, so a field that scrolls out reads as scrolled, not cut. */}
       <div
         aria-hidden="true"
+        data-form-cover
         className="pointer-events-none sticky top-0 z-20 -mb-5 h-5 bg-linear-to-b from-paper to-transparent"
       />
       <div className="mx-auto grid max-w-[1616px] grid-cols-[minmax(0,1000px)_380px] items-start gap-8 px-8 pt-5 pb-12">
@@ -507,31 +508,51 @@ export function Assistant({
               drafts={Boolean(model?.configured)}
               onSave={() => void save()}
               onDiscard={discard}
-            />
+            >
+              <Publish
+                versionLabel={protocol?.next_label ?? working.doc.version_label}
+                inForce={protocol?.protocol.version_label ?? null}
+                before={[
+                  ...(issues.length
+                    ? [
+                        `Fix the ${issues.length === 1 ? "problem" : `${issues.length} problems`} the form marks in red.`,
+                      ]
+                    : []),
+                  `Save your changes as revision ${revisions.length + 1}.`,
+                ]}
+              />
+            </Unsaved>
           ) : current?.kind === "suggestion" && current.suggestion && current.parent_id ? (
-            <SuggestionReview
-              key={current.id}
-              revision={current}
-              base={revisions.find((r) => r.id === current.parent_id) ?? null}
-              countOf={countOf}
-              onCount={count}
-              onAccept={(ids) =>
-                act(
-                  async () =>
-                    (
-                      await run(
-                        workbench.acceptChanges({
-                          ...caller,
-                          suggestionId: current.id,
-                          changeIds: ids,
-                        }),
-                      )
-                    ).id,
-                  "Kittum could not accept the changes.",
-                )
-              }
-              onReject={() => setAt(revisions.findIndex((r) => r.id === current.parent_id))}
-            />
+            <>
+              <SuggestionReview
+                key={current.id}
+                revision={current}
+                base={revisions.find((r) => r.id === current.parent_id) ?? null}
+                countOf={countOf}
+                onCount={count}
+                onAccept={(ids) =>
+                  act(
+                    async () =>
+                      (
+                        await run(
+                          workbench.acceptChanges({
+                            ...caller,
+                            suggestionId: current.id,
+                            changeIds: ids,
+                          }),
+                        )
+                      ).id,
+                    "Kittum could not accept the changes.",
+                  )
+                }
+                onReject={() => setAt(revisions.findIndex((r) => r.id === current.parent_id))}
+              />
+              <Publish
+                versionLabel={protocol?.next_label ?? docOf(current).version_label}
+                inForce={protocol?.protocol.version_label ?? null}
+                before={["Accept the suggested changes you want, or leave them all."]}
+              />
+            </>
           ) : current ? (
             <>
               {/* Context beside the sheet: recessed into the desk, not raised. */}
@@ -1607,11 +1628,7 @@ function FormView({
                 value: t(topic.label),
                 onChange: (v) => editTopic((x) => (x.label = localized(x.label, v))),
               })}
-              <div
-                id={`form-mode-${topic.id}`}
-                className="mt-5 grid scroll-mt-8 gap-2.5"
-                data-testid="mode"
-              >
+              <div id={`form-mode-${topic.id}`} className="mt-5 grid gap-2.5" data-testid="mode">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                   <span className="flex items-center gap-1.5">
                     <span id={`mode-${topic.id}`} className="text-md font-semibold">
@@ -1672,47 +1689,21 @@ function FormView({
                   )}
                 </div>
                 {suggestion ? null : (
-                  <p className="text-sm text-ink-2" data-testid="preset-sets">
+                  <p className="max-w-[80ch] text-sm text-ink-2" data-testid="preset-sets">
                     {(() => {
                       const preset = presetOf(topic);
                       return preset
-                        ? `${PRESETS[preset].label} sets: ${PRESETS[preset].sets}.`
-                        : "Custom: the mode or the audit plan matches neither preset. A preset sets the mode, the sentinels, the audit sample, and with them the documentation level.";
+                        ? `The preset ${PRESETS[preset].label} chose the mode below and its audit plan: ${PRESETS[preset].sets}.`
+                        : "Custom: the mode below or its audit plan matches neither preset. A preset chooses a mode and its audit plan in one step.";
                     })()}
                   </p>
                 )}
-                <div
-                  role="radiogroup"
-                  aria-labelledby={`mode-${topic.id}`}
-                  className="grid grid-cols-2 gap-2"
-                >
-                  {MODES.map((mode) => {
-                    const on = topic.mode === mode;
-                    return (
-                      <label
-                        key={mode}
-                        title={`Mode ${mode}`}
-                        className={`grid gap-0.5 rounded-[4px] border px-3 py-2 text-sm ${suggestion ? "" : "cursor-pointer"} ${on ? "border-petrol bg-petrol-wash" : "border-rule-strong hover:border-ink-3"}`}
-                      >
-                        <span className="flex items-center gap-2 font-semibold">
-                          <input
-                            type="radio"
-                            name={`mode-${topic.id}`}
-                            value={mode}
-                            checked={on}
-                            disabled={suggestion}
-                            onChange={() => editTopic((x) => (x.mode = mode))}
-                            className="accent-[var(--petrol)]"
-                          />
-                          {MODE_LABELS[mode]!.short}
-                        </span>
-                        <span className="pl-[21px] text-sm text-ink-2">
-                          {MODE_LABELS[mode]!.long}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
+                <ModeChoice
+                  topic={topic}
+                  labelledBy={`mode-${topic.id}`}
+                  disabled={suggestion}
+                  onMode={(mode) => editTopic((x) => (x.mode = mode))}
+                />
                 <FieldIssues
                   issues={issuesAt(issues, `${tat}.mode`).concat(
                     issuesAt(issues, `${tat}.validation_pack`),
@@ -1767,10 +1758,7 @@ function FormView({
                 }
               />
 
-              <h3
-                id={`form-sources-${topic.id}`}
-                className="mt-6 scroll-mt-8 text-md font-semibold"
-              >
+              <h3 id={`form-sources-${topic.id}`} className="mt-6 text-md font-semibold">
                 Sources and their queries
               </h3>
               <ul className="mt-2 grid gap-5">
@@ -1935,7 +1923,7 @@ const outcomeLabel = (outcomes: Doc["outcomes"], index: number) => {
 
 function SectionHead({ id, title }: { id?: string; title: string }) {
   return (
-    <h2 id={id} className="mt-10 mb-3 scroll-mt-8 text-lg font-semibold">
+    <h2 id={id} className="mt-10 mb-3 text-lg font-semibold">
       {title}
     </h2>
   );
@@ -2018,7 +2006,7 @@ function FormField({
   const inputId = `field-${id}`;
   return (
     <div
-      className={`grid scroll-mt-8 gap-0.5 ${mark ? "border-l-2 border-dashed border-petrol pl-2.5" : "pl-3"}`}
+      className={`grid gap-0.5 ${mark ? "border-l-2 border-dashed border-petrol pl-2.5" : "pl-3"}`}
       data-testid={mark ? "ai-written" : "field"}
       data-model={model ?? undefined}
     >
@@ -2135,6 +2123,7 @@ function Unsaved({
   drafts,
   onSave,
   onDiscard,
+  children,
 }: {
   working: Working;
   next: number;
@@ -2144,6 +2133,8 @@ function Unsaved({
   drafts: boolean;
   onSave: () => void;
   onDiscard: () => void;
+  /** The publish step, shown under the save step it waits for. */
+  children: ReactNode;
 }) {
   const { me } = useProject();
   return (
@@ -2176,6 +2167,7 @@ function Unsaved({
           Save or discard your changes before you ask the model for a new draft.
         </p>
       ) : null}
+      {children}
     </section>
   );
 }
@@ -2473,13 +2465,19 @@ function FormLinks({ doc }: { doc: Doc }) {
         ] as const,
     ),
   ];
-  // The part in view: the last one whose top has passed under the revision bar.
+  // The part in view: the last one whose top has passed the reading line. A part the lead
+  // jumped to stays the current one until the form scrolls again: near the end of the form a
+  // part cannot reach the top, and the reading line would name the part before it.
   const [active, setActive] = useState<string | null>(null);
+  const jumped = useRef<{ readonly id: string; readonly at: number } | null>(null);
   const ids = links.map(([id]) => id).join(" ");
   useEffect(() => {
     const scroller = document.querySelector("[data-form-scroll]");
     if (!scroller) return;
     const find = () => {
+      const pinned = jumped.current;
+      if (pinned && Math.abs(scroller.scrollTop - pinned.at) < 2) return setActive(pinned.id);
+      jumped.current = null;
       // The reading line: about a third down the visible form, where a person reads.
       const box = scroller.getBoundingClientRect();
       const top = box.top + box.height * 0.35;
@@ -2506,7 +2504,10 @@ function FormLinks({ doc }: { doc: Doc }) {
               onClick={(e) => {
                 // The form scrolls in its own pane; scroll there instead of changing the URL.
                 e.preventDefault();
-                document.getElementById(id)?.scrollIntoView({ block: "start" });
+                const at = jumpTo(id);
+                if (at === null) return;
+                jumped.current = { id, at };
+                setActive(id);
               }}
               className={`-ml-px block border-l-2 py-0.5 pl-3 hover:underline ${active === id ? "border-petrol font-semibold text-ink" : "border-transparent text-petrol"}`}
             >
@@ -2516,6 +2517,103 @@ function FormLinks({ doc }: { doc: Doc }) {
         ))}
       </ul>
     </nav>
+  );
+}
+
+/** Room between the form's top edge and the part a link jumps to. */
+const JUMP_GAP = 12;
+
+/**
+ * Scrolls the form so the part `id` starts just below everything that lies over the form's top:
+ * the pane's own edge and whatever sticks to it (the fade, `data-form-cover`). It measures the
+ * pane and the cover as they are laid out now, so a taller toolbar or cover never hides the
+ * part's first label. Returns where the pane scrolled to, or null when the part is not there.
+ */
+const jumpTo = (id: string): number | null => {
+  const scroller = document.querySelector("[data-form-scroll]");
+  const target = document.getElementById(id);
+  if (!scroller || !target) return null;
+  const covers = [scroller, ...scroller.querySelectorAll("[data-form-cover]")];
+  const edge = Math.max(
+    scroller.getBoundingClientRect().top,
+    ...covers.slice(1).map((c) => c.getBoundingClientRect().bottom),
+  );
+  scroller.scrollTop += target.getBoundingClientRect().top - edge - JUMP_GAP;
+  return scroller.scrollTop;
+};
+
+/** The topic's screening mode: the chosen one with what it means, and the others one click away
+ * under "Change screening mode", so the form shows a decision, not four options. */
+function ModeChoice({
+  topic,
+  labelledBy,
+  disabled,
+  onMode,
+}: {
+  topic: Topic;
+  labelledBy: string;
+  disabled: boolean;
+  onMode: (mode: Topic["mode"]) => void;
+}) {
+  const [changing, setChanging] = useState(false);
+  const chosen = topic.mode ? MODE_LABELS[topic.mode] : undefined;
+  const open = changing || !chosen;
+  return (
+    <div className="grid gap-2">
+      {chosen ? (
+        <div
+          className="rounded-[4px] border border-petrol bg-petrol-wash px-3 py-2 text-sm"
+          data-testid="mode-chosen"
+          title={`Mode ${topic.mode}`}
+        >
+          <p className="font-semibold">{chosen.short}</p>
+          <p className="max-w-[80ch] text-ink-2">{chosen.long}</p>
+        </div>
+      ) : null}
+      {chosen && !disabled ? (
+        <button
+          type="button"
+          aria-expanded={changing}
+          onClick={() => setChanging((c) => !c)}
+          className="flex items-center gap-1.5 justify-self-start text-sm text-petrol hover:underline"
+        >
+          <span aria-hidden="true" className={`inline-block ${changing ? "rotate-90" : ""}`}>
+            ›
+          </span>
+          Change screening mode
+        </button>
+      ) : null}
+      {open && !disabled ? (
+        <div role="radiogroup" aria-labelledby={labelledBy} className="grid grid-cols-2 gap-2">
+          {MODES.map((mode) => {
+            const on = topic.mode === mode;
+            return (
+              <label
+                key={mode}
+                title={`Mode ${mode}`}
+                className={`grid cursor-pointer gap-0.5 rounded-[4px] border px-3 py-2 text-sm ${on ? "border-petrol" : "border-rule-strong hover:border-ink-3"}`}
+              >
+                <span className="flex items-center gap-2 font-semibold">
+                  <input
+                    type="radio"
+                    name={`mode-${topic.id}`}
+                    value={mode}
+                    checked={on}
+                    onChange={() => {
+                      onMode(mode);
+                      setChanging(false);
+                    }}
+                    className="accent-[var(--petrol)]"
+                  />
+                  {MODE_LABELS[mode]!.short}
+                </span>
+                <span className="pl-[21px] text-sm text-ink-2">{MODE_LABELS[mode]!.long}</span>
+              </label>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -2729,9 +2827,14 @@ function WordDiff({ before, after }: { before: string; after: string }) {
   return <span className="block break-words whitespace-pre-wrap">{out}</span>;
 }
 
+/** Publishing the revision on screen, and what stands in the way of it. The button is always
+ * there; while it is disabled the steps that enable it are listed beside it, in the order to
+ * take them. `before` names the steps that come before the reason: a revision has to be saved
+ * and free of problems before it can be published. */
 function Publish({
   versionLabel,
   inForce,
+  before = [],
   onPublish,
 }: {
   /** The label Kittum publishes the revision under: the one after the version in force, or the
@@ -2739,12 +2842,15 @@ function Publish({
   versionLabel: string;
   /** The label of the version in force, or null before the first publication. */
   inForce: string | null;
-  onPublish: (reason: string | null) => Promise<void>;
+  /** What to do before this draft can be published at all, in order. */
+  before?: ReadonlyArray<string>;
+  onPublish?: (reason: string | null) => Promise<void>;
 }) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const blocked = busy || !reason.trim();
+  const steps = [...before, ...(reason.trim() ? [] : ["Write the reason for this version."])];
+  const blocked = busy || steps.length > 0 || !onPublish;
   return (
     <form
       className="mt-4 grid gap-2.5 border-t border-rule pt-3"
@@ -2773,10 +2879,26 @@ function Publish({
         Publishing makes this draft protocol version {versionLabel}
         {inForce ? `, after version ${inForce}` : ""}. Every decision reads it from then on.
       </p>
-      <div className="flex items-center gap-3">
-        <Button kind="primary" type="submit" disabled={blocked}>
+      <div className="grid gap-2">
+        <Button
+          kind="primary"
+          type="submit"
+          disabled={blocked}
+          aria-describedby={steps.length ? "publish-blockers" : undefined}
+          className="justify-self-start"
+        >
           {busy ? "Publishing" : `Publish version ${versionLabel}`}
         </Button>
+        {steps.length ? (
+          <div id="publish-blockers" data-testid="publish-blockers" className="text-sm">
+            <p className="font-semibold">Before you can publish</p>
+            <ol className="mt-0.5 grid list-decimal gap-0.5 pl-5 text-ink-2">
+              {steps.map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+          </div>
+        ) : null}
       </div>
       {error ? (
         <p role="alert" className="text-sm text-exclude" data-testid="form-error">

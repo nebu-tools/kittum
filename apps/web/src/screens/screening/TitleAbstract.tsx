@@ -215,13 +215,14 @@ export function TitleAbstractQueue() {
               </div>
             </div>
           ) : null}
+          {/* One pane per record: a new record gets a new pane, which starts at its top. */}
           <div
+            key={current?.item.assignment_id ?? "none"}
             className={`h-full overflow-y-auto ${current ? "bg-raised" : "bg-paper"}`}
             data-testid="record-scroll"
           >
             {current ? (
               <RecordView
-                key={current.item.assignment_id}
                 item={current.item}
                 reveal={current.reveal ?? beforeQuote(current.item, criteria)}
                 others={current.reveal ? [] : otherQuotes(current.item, criteria, labels)}
