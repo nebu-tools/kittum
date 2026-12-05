@@ -1317,3 +1317,72 @@ def test_ctgov_publication_pmids_and_late_identifiers_propose_links(pg: Tx):
     # The late exact duplicate can be confirmed in bulk.
     rev = confirm_exact(pg, proj_id, corpus.identity_revision_id, actor_id, ledger=ledger)
     assert get_counts(pg, proj_id, rev.id).duplicates_removed == 1
+
+
+@pytest.mark.postgres
+def test_late_identifiers_never_override_rejected_links(pg: Tx):
+    proj_id, actor_id = create_test_project_and_actor(pg)
+    ledger = InMemoryLedger()
+    artifacts = MemoryStore()
+
+    rec_a = make_record(
+        provider_record_id="a",
+        ordinal=1,
+        title="Nicotine patch trial report A",
+        doi="10.1000/shared",
+        year=2022,
+    )
+    rec_b = make_record(
+        provider_record_id="b",
+        ordinal=2,
+        title="Nicotine patch trial report B",
+        doi="10.1000/shared",
+        year=2022,
+    )
+    rec_c = make_record(
+        provider_record_id="c",
+        ordinal=3,
+        title="Conference abstract without DOI",
+        year=2021,
+    )
+    execution = run(
+        pg,
+        proj_id,
+        SearchPlan(topic_id="t1", source="pubmed", platform="PubMed", strategy="q"),
+        FakeSource(artifacts, records=[rec_a, rec_b, rec_c]),
+        artifacts=artifacts,
+        ledger=ledger,
+        actor_id=actor_id,
+    )
+    corpus = ingest(pg, proj_id, [execution], actor_id=actor_id, ledger=ledger)
+    by_provider = {r.provider_record_id: r.occurrence_id for r in execution.records}
+    initial_prop = next(p for p in list_proposals(pg, proj_id) if p.relation == "same_record")
+    assert set(initial_prop.occurrence_ids) == {by_provider["a"], by_provider["b"]}
+
+    # Lead explicitly rejects A-B.
+    pg.execute("update proposal set status = 'rejected' where id = %s", (initial_prop.id,))
+
+    # Late enrichment assigns the same DOI to C. No proposal may put A and B together!
+    late = propose_late_links(
+        pg,
+        proj_id,
+        {by_provider["c"]: {"doi": "10.1000/shared", "pmid": None, "pmcid": None}},
+        found_by="enrichment",
+        actor_id=actor_id,
+        ledger=ledger,
+    )
+    for prop in late:
+        assert not ({by_provider["a"], by_provider["b"]} <= set(prop.occurrence_ids))
+
+    # Even after bulk confirmation, A and B remain in distinct reports.
+    from kittum.corpus import reports as list_reports
+
+    rev_after_bulk = confirm_exact(
+        pg, proj_id, corpus.identity_revision_id, actor_id, ledger=ledger
+    )
+    report_for = {
+        r.occurrence_id: rep.report_id
+        for rep in list_reports(pg, proj_id, rev_after_bulk.id)
+        for r in rep.records
+    }
+    assert report_for[by_provider["a"]] != report_for[by_provider["b"]]

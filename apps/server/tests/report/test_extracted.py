@@ -288,3 +288,49 @@ def test_accepted_values_download_as_csv_and_json_and_verify_against_the_ledger(
 
     out = verify_forged(json_rows(timeless))
     assert out.count("has accepted_at 'yesterday', ledger event") == 2
+
+
+@pytest.mark.postgres
+def test_ai_disclosure_preserves_multiple_model_revisions(pg: Any) -> None:
+    """When assistant calls span multiple model revisions, every revision appears in disclosure."""
+    from kittum.core import new_id
+    from kittum.ledger import EventDraft, PostgresLedger
+    from kittum.report import prompt_cards
+    from kittum.storage import MemoryStore
+
+    project_id = new_id()
+    actor_id = new_id()
+    pg.execute(
+        "insert into project (id, name, policy_version) values (%s, %s, %s)",
+        (project_id, "Rev test", "1.0"),
+    )
+    pg.execute(
+        "insert into actor (id, identity_ref, kind) values (%s, %s, 'human')",
+        (actor_id, f"lead-{actor_id}"),
+    )
+    ledger = PostgresLedger()
+    store = MemoryStore()
+    for rev in ("2026-10-01", "2026-11-15"):
+        ledger.append(
+            pg,
+            EventDraft(
+                project_id=project_id,
+                type="protocol.assist",
+                schema_version=1,
+                actor_id=actor_id,
+                payload={
+                    "purpose": "draft",
+                    "recipe_id": "demo-assistant",
+                    "model_revision": rev,
+                    "model_identity": f"demo-model@{rev}",
+                    "endpoint": "https://api.example.invalid/v1",
+                    "prompt_version": "v1",
+                    "prompt_hash": "0" * 64,
+                    "attempts": [],
+                },
+            ),
+        )
+    events = ledger.events(pg, project_id)
+    cards = prompt_cards(pg, project_id, events, {}, store)
+    assist_cards = [c for c in cards if c.role == "assistant"]
+    assert [c.model["revision"] for c in assist_cards] == ["2026-10-01", "2026-11-15"]

@@ -1039,6 +1039,12 @@ function FormView({
   const [staleTranslations, setStaleTranslations] = useState<
     Readonly<Record<string, ReadonlyArray<string>>>
   >({});
+  const [rawCategories, setRawCategories] = useState<Readonly<Record<string, string>>>({});
+  const parseCategories = (raw: string) =>
+    raw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
   const seconds = useElapsed(improving !== null);
   const d = shown.doc;
   const base = shown.base;
@@ -1109,6 +1115,7 @@ function FormView({
     at: string;
     value: string;
     onChange: (text: string) => void;
+    onBlur?: () => void;
     multiline?: boolean;
     mono?: boolean;
     placeholder?: string;
@@ -1819,14 +1826,25 @@ function FormView({
                     label: "Subgroup categories (comma-separated)",
                     part: `effect_modifiers[${mod.id}].categories`,
                     at: `effect_modifiers[${mi}].categories`,
-                    value: mod.categories.join(", "),
+                    value:
+                      rawCategories[mod.id] !== undefined &&
+                      JSON.stringify(parseCategories(rawCategories[mod.id]!)) ===
+                        JSON.stringify(mod.categories)
+                        ? rawCategories[mod.id]!
+                        : mod.categories.join(", "),
                     placeholder: "e.g. <65 years, >=65 years",
-                    onChange: (v) =>
+                    onChange: (v) => {
+                      setRawCategories((prev) => ({ ...prev, [mod.id]: v }));
                       editModifier((x) => {
-                        x.categories = v
-                          .split(",")
-                          .map((s) => s.trim())
-                          .filter(Boolean);
+                        x.categories = parseCategories(v);
+                      });
+                    },
+                    onBlur: () =>
+                      setRawCategories((prev) => {
+                        if (!(mod.id in prev)) return prev;
+                        const next = { ...prev };
+                        delete next[mod.id];
+                        return next;
                       }),
                   })}
                 </li>
@@ -2499,6 +2517,7 @@ function FormField({
   label,
   value,
   onChange,
+  onBlur,
   multiline,
   mono,
   placeholder,
@@ -2514,6 +2533,7 @@ function FormField({
   label: string;
   value: string;
   onChange: (text: string) => void;
+  onBlur?: (() => void) | undefined;
   multiline?: boolean;
   mono?: boolean;
   placeholder?: string;
@@ -2553,6 +2573,7 @@ function FormField({
           spellCheck={!mono}
           placeholder={placeholder}
           onChange={(e) => onChange(e.currentTarget.value)}
+          onBlur={onBlur}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !multiline && !e.ctrlKey && !e.metaKey) e.preventDefault();
           }}

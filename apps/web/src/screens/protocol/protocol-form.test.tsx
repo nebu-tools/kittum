@@ -2,7 +2,7 @@ import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import * as Effect from "effect/Effect";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, test } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { makeMockWorkbench } from "../../data/mock/index.ts";
 import { PROJECTS } from "../../data/mock/protocol.ts";
@@ -160,11 +160,16 @@ describe("protocol form", () => {
     await page.getByRole("button", { name: /Remove search topic Topic 2/i }).click();
     await expect.poll(() => document.querySelectorAll("[data-testid=topic]").length).toBe(1);
 
-    // 2. Edit outcome definition, add an effect modifier, and add a reference set record.
+    // 2. Edit outcome definition, add an effect modifier, type comma-separated subgroup categories,
+    //    and add a reference set record.
     const defField = page.getByLabelText("Definition").first();
     await defField.fill("Updated survival definition");
     await page.getByRole("button", { name: "Add an effect modifier" }).click();
     await expect.element(page.getByTestId("effect-modifier")).toBeVisible();
+    const catInput = page.getByLabelText("Subgroup categories (comma-separated)");
+    await catInput.click();
+    await userEvent.keyboard("young, old");
+    await expect.element(catInput).toHaveValue("young, old");
     await page.getByRole("button", { name: "Add development record" }).click();
     await expect.element(page.getByLabelText("Development set identifier value 1")).toBeVisible();
 
@@ -180,5 +185,35 @@ describe("protocol form", () => {
     await expect
       .poll(() => document.querySelector("[data-testid=stale-translation-warning]"))
       .toBeNull();
+  });
+
+  test("rejects malformed reference_set YAML in toDoc instead of throwing on save", () => {
+    const base = blankDoc();
+    const malformed = {
+      ...base,
+      search_topics: [{ ...base.search_topics[0], reference_set: { development: "1234" } }],
+    };
+    const result = toDoc(malformed);
+    expect("problem" in result).toBe(true);
+    if ("problem" in result) {
+      expect(result.problem).toContain("reference_set.development must be a list");
+    }
+
+    const valid = toDoc({
+      ...base,
+      search_topics: [
+        {
+          ...base.search_topics[0],
+          reference_set: {
+            development: [{ kind: "pmid", value: "12345678", note: "seed" }],
+            validation: [],
+          },
+        },
+      ],
+    });
+    expect("doc" in valid).toBe(true);
+    if ("doc" in valid) {
+      expect(() => forSaving(valid.doc)).not.toThrow();
+    }
   });
 });

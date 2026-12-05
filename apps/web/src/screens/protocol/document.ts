@@ -425,7 +425,7 @@ export const toDoc = (source: unknown): { readonly doc: Doc } | { readonly probl
           : {}),
       };
     }),
-    ...(source["effect_modifiers"] !== undefined
+    ...(source["effect_modifiers"] !== undefined && source["effect_modifiers"] !== null
       ? {
           effect_modifiers: list(source, "effect_modifiers", "").map((m, i) => {
             const mat = `effect_modifiers[${i}]`;
@@ -433,9 +433,10 @@ export const toDoc = (source: unknown): { readonly doc: Doc } | { readonly probl
             return {
               ...m,
               label: text(m, "label", `${mat}.`),
-              categories: values(m, "categories", `${mat}.`).map((c) =>
-                typeof c === "string" ? c : String(c ?? ""),
-              ),
+              categories: values(m, "categories", `${mat}.`).map((c, j) => {
+                if (typeof c !== "string") problems.push(`${mat}.categories[${j}] ${notText(c)}`);
+                return typeof c === "string" ? c : "";
+              }),
             };
           }),
         }
@@ -447,9 +448,45 @@ export const toDoc = (source: unknown): { readonly doc: Doc } | { readonly probl
       const plan = t["source_plan"] ?? {};
       if (!isObject(plan)) problems.push(`${at}.source_plan must be a mapping of fields.`);
       const sourcePlan = isObject(plan) ? plan : {};
+      let referenceSet: Json | undefined;
+      if (t["reference_set"] !== undefined && t["reference_set"] !== null) {
+        if (!isObject(t["reference_set"])) {
+          problems.push(`${at}.reference_set must be a mapping of fields.`);
+        } else {
+          const rs = t["reference_set"];
+          const rsat = `${at}.reference_set.`;
+          const cleanSet = (key: "development" | "validation") =>
+            rs[key] !== undefined && rs[key] !== null
+              ? list(rs, key, rsat).map((item, j) => {
+                  plain(item, ["kind", "value", "note"], `${rsat}${key}[${j}].`);
+                  return {
+                    ...item,
+                    kind: typeof item["kind"] === "string" ? item["kind"] : "doi",
+                    value: typeof item["value"] === "string" ? item["value"] : "",
+                  };
+                })
+              : [];
+          let press: Json | null = null;
+          if (rs["press"] !== undefined && rs["press"] !== null) {
+            if (!isObject(rs["press"])) {
+              problems.push(`${rsat}press must be a mapping of fields.`);
+            } else {
+              plain(rs["press"], ["status", "reviewer", "reviewed_on"], `${rsat}press.`);
+              press = rs["press"];
+            }
+          }
+          referenceSet = {
+            ...rs,
+            development: cleanSet("development"),
+            validation: cleanSet("validation"),
+            ...(press ? { press } : {}),
+          };
+        }
+      }
       return {
         ...t,
         label: text(t, "label", `${at}.`),
+        ...(referenceSet !== undefined ? { reference_set: referenceSet } : {}),
         scopes: values(t, "scopes", `${at}.`).map((scope, j) => {
           if (typeof scope !== "string" && !(isObject(scope) && typeof scope["id"] === "string"))
             problems.push(`${at}.scopes[${j}] must be a question's id.`);

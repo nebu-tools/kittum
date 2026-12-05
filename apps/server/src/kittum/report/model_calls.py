@@ -419,11 +419,16 @@ def prompt_cards(
             )
         )
 
-    assist: dict[str, list[dict[str, Any]]] = {}
+    assist: dict[tuple[str, str | None, str | None], list[dict[str, Any]]] = {}
     for e in events:
         if e.type == ASSIST_EVENT:
-            assist.setdefault(str(e.payload.get("purpose")), []).append(e.payload)
-    for purpose, payloads in assist.items():
+            key = (
+                str(e.payload.get("purpose")),
+                e.payload.get("recipe_id"),
+                e.payload.get("model_revision"),
+            )
+            assist.setdefault(key, []).append(e.payload)
+    for (purpose, recipe_id, revision), payloads in assist.items():
         first = payloads[0]
         cards.append(
             _card(
@@ -436,12 +441,9 @@ def prompt_cards(
                 total=sum(len(p.get("attempts", [])) for p in payloads),
                 prompt_version=first.get("prompt_version"),
                 prompt_hash=first.get("prompt_hash"),
-                recipe_id=first.get("recipe_id"),
+                recipe_id=recipe_id,
                 model={
-                    "revision": next(
-                        (p["model_revision"] for p in payloads if p.get("model_revision")),
-                        None,
-                    ),
+                    "revision": revision,
                     "serving": first.get("serving"),
                     "reasoning_tokens": first.get("reasoning_tokens") or None,
                     "endpoints": sorted({p["endpoint"] for p in payloads if p.get("endpoint")}),
@@ -460,34 +462,40 @@ def prompt_cards(
         (project_id, cutoff),
     ).fetchall()
     if runs:
-        transcripts = [transcript(store, (r["transcript_hash"] or "").strip()) for r in runs]
-        calls = [c for t in transcripts[:3] for c in extraction_calls(t, store)]
-        agent = runs[0]["agent"] or {}
-        first = next((t for t in transcripts if t), {}) or {}
-        cards.append(
-            _card(
-                "extraction",
-                "LLM extraction path",
-                calls,
-                store,
-                total=sum(len((t or {}).get("calls", [])) for t in transcripts),
-                prompt_version=first.get("prompt_version"),
-                prompt_hash=None,
-                recipe_id=agent.get("model_id"),
-                model={
-                    "revision": next(
-                        (t["model_revision"] for t in transcripts if t and t.get("model_revision")),
-                        None,
-                    ),
-                    "serving": first.get("serving"),
-                    "reasoning_tokens": first.get("reasoning_tokens") or None,
-                    "endpoints": sorted(
-                        {t["endpoint"] for t in transcripts if t and t.get("endpoint")}
-                    ),
-                    "reported_model_identities": sorted(
-                        {r["model_identity"] for r in runs if r["model_identity"]}
-                    ),
-                },
+        ext_groups: dict[
+            tuple[str | None, str | None], list[tuple[dict[str, Any], dict[str, Any] | None]]
+        ] = {}
+        for r in runs:
+            t = transcript(store, (r["transcript_hash"] or "").strip())
+            agent = r["agent"] or {}
+            key = (agent.get("model_id"), (t or {}).get("model_revision"))
+            ext_groups.setdefault(key, []).append((r, t))
+        for (recipe_id, revision), grouped in ext_groups.items():
+            group_runs = [r for r, _ in grouped]
+            group_transcripts = [t for _, t in grouped]
+            calls = [c for t in group_transcripts[:3] for c in extraction_calls(t, store)]
+            first = next((t for t in group_transcripts if t), {}) or {}
+            cards.append(
+                _card(
+                    "extraction",
+                    "LLM extraction path",
+                    calls,
+                    store,
+                    total=sum(len((t or {}).get("calls", [])) for t in group_transcripts),
+                    prompt_version=first.get("prompt_version"),
+                    prompt_hash=None,
+                    recipe_id=recipe_id,
+                    model={
+                        "revision": revision,
+                        "serving": first.get("serving"),
+                        "reasoning_tokens": first.get("reasoning_tokens") or None,
+                        "endpoints": sorted(
+                            {t["endpoint"] for t in group_transcripts if t and t.get("endpoint")}
+                        ),
+                        "reported_model_identities": sorted(
+                            {r["model_identity"] for r in group_runs if r["model_identity"]}
+                        ),
+                    },
+                )
             )
-        )
     return tuple(cards)

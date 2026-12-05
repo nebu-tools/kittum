@@ -417,13 +417,15 @@ def late_identifier_proposals(
     *,
     existing_same_record: list[set[Id]],
     existing_same_study: list[set[Id]],
+    rejected_same_record: list[set[Id]] | None = None,
+    rejected_same_study: list[set[Id]] | None = None,
     found_by: str,
 ) -> list[LinkProposal]:
     """Generate `same_record` and `same_study` proposals unlocked by late identifiers (DOI, PMID,
     or PMCID filled in by enrichment or lead correction after initial corpus ingestion).
 
-    Never alters existing records or links; only proposes links across distinct reports/studies
-    that are not already covered by an earlier proposal of any status."""
+    Never alters existing records or links; skips groups already covered by an earlier proposal
+    and never puts a previously rejected group together inside an expanded proposal."""
     effective: dict[Id, SourceRecord] = {}
     for oid, rec in records_by_id.items():
         extra = late_ids.get(oid)
@@ -452,8 +454,11 @@ def late_identifier_proposals(
                 buckets[(kind, val)].append(oid)
 
     dset = _DisjointSet()
+    comp_reports: dict[Id, set[Id]] = {}
     evidence_map: dict[Id, list[str]] = defaultdict(list)
     touched: set[Id] = set()
+    rejected_rec = [r for r in (rejected_same_record or ()) if len(r) >= 2]
+    rejected_st = [r for r in (rejected_same_study or ()) if len(r) >= 2]
     for (_kind, _val), oids in sorted(buckets.items()):
         if len(oids) < 2:
             continue
@@ -463,11 +468,25 @@ def late_identifier_proposals(
             continue
         for oid in oids:
             dset.add(effective[oid])
+            root = dset.find(oid)
+            comp_reports.setdefault(root, {report_of[oid]})
         for i in range(len(oids)):
             for j in range(i + 1, len(oids)):
                 a, b = oids[i], oids[j]
+                root_a, root_b = dset.find(a), dset.find(b)
+                if root_a == root_b:
+                    continue
+                merged_reports = comp_reports[root_a] | comp_reports[root_b]
+                if any(rej <= merged_reports for rej in rejected_rec):
+                    continue
                 is_match, ev = check_same_record(effective[a], effective[b])
                 if is_match and ev and dset.union(a, b):
+                    new_root = dset.find(a)
+                    comp_reports[new_root] = merged_reports
+                    if root_a != new_root:
+                        comp_reports.pop(root_a, None)
+                    if root_b != new_root:
+                        comp_reports.pop(root_b, None)
                     annotated = f"{ev} (from {found_by})"
                     evidence_map[a].append(annotated)
                     evidence_map[b].append(annotated)
@@ -483,6 +502,8 @@ def late_identifier_proposals(
         if len(group_reports) < 2:
             continue
         if any(group_reports <= k for k in existing_same_record):
+            continue
+        if any(rej <= group_reports for rej in rejected_rec):
             continue
         all_ev: list[str] = []
         for oid in group:
@@ -510,7 +531,12 @@ def late_identifier_proposals(
             norm_pub = normalize_pmid(pub_pmid)
             if not norm_pub or norm_pub not in by_pmid:
                 continue
-            matched = [o for o in by_pmid[norm_pub] if o != reg_oid]
+            matched = [
+                o
+                for o in by_pmid[norm_pub]
+                if o != reg_oid
+                and not any(rej <= {study_of[reg_oid], study_of[o]} for rej in rejected_st)
+            ]
             if not matched:
                 continue
             if reg_oid not in late_ids and not any(o in late_ids for o in matched):
@@ -518,6 +544,8 @@ def late_identifier_proposals(
             oids = tuple(sorted({reg_oid, *matched}))
             studies = {study_of[o] for o in oids}
             if len(studies) < 2 or any(studies <= k for k in existing_same_study):
+                continue
+            if any(rej <= studies for rej in rejected_st):
                 continue
             ev = f"Trial registry lists publication PMID {norm_pub} (from {found_by})"
             if ev not in shared_study[oids]:
