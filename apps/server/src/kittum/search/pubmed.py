@@ -5,14 +5,16 @@ and EFetch XML parsing into SourceRecords with structured abstracts and registry
 """
 
 import logging
-import re
 import xml.etree.ElementTree as ET
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, NamedTuple
 from urllib.parse import quote, urlencode
 
+import pinakes
+
 from kittum.core import Clock, Sha256, SystemClock, new_id
 from kittum.gateway import HttpRequest
+from kittum.search.bibliographic import csl_to_source_record, source_fields
 from kittum.search.models import SearchExecution, SearchPlan, SourceError, SourceRecord
 
 if TYPE_CHECKING:
@@ -27,11 +29,6 @@ DEFAULT_MAX_COUNT = 9999
 EARLIEST_DATE = date(1000, 1, 1)
 LATEST_DATE = date(3000, 12, 31)
 BATCH_SIZE = 500
-
-NCT_PATTERN = re.compile(r"(?i)\b(NCT\d{8})\b")
-EUDRACT_PATTERN = re.compile(r"\b(\d{4}-\d{6}-\d{2})\b")
-YEAR_PATTERN = re.compile(r"\b(19\d\d|20\d\d)\b")
-
 
 # DataBankName values that NLM uses for clinical trial registries
 # (https://www.nlm.nih.gov/bsd/medline_databank_source.html).
@@ -64,141 +61,40 @@ TRIAL_REGISTRY_DATABANKS = frozenset(
 def parse_pubmed_xml(
     xml_bytes: bytes, raw_hash: Sha256, start_ordinal: int = 0
 ) -> list[SourceRecord]:
-    """Parse PubMed EFetch XML into SourceRecord models."""
-    root = ET.fromstring(xml_bytes)
+    """Parse PubMed EFetch XML into SourceRecord models via Pinakes."""
+    result = pinakes.read(xml_bytes, "pubmed-xml")
+    for diag in result.get("diagnostics") or ():
+        code = diag.get("code", "")
+        if code.startswith("xml.") or code == "format.mismatch":
+            raise ValueError(f"not PubMed XML: {diag.get('message') or code}")
+
     records: list[SourceRecord] = []
     ordinal = start_ordinal
-
-    for article in root.findall("PubmedArticle"):
-        medline = article.find("MedlineCitation")
-        if medline is None:
+    for item in result.get("references") or ():
+        # Book records (PubmedBookArticle) are tracked separately in `skipped_record_ids`.
+        if item.get("type") == "book":
             continue
-
-        pmid = medline.findtext("PMID") or ""
-        art_elem = medline.find("Article")
-
-        title = ""
-        abstract: str | None = None
-        authors: list[str] = []
-        year: int | None = None
-        journal: str | None = None
-        doi: str | None = None
-        pub_types: list[str] = []
-        registry_ids: list[str] = []
-
-        if art_elem is not None:
-            title_elem = art_elem.find("ArticleTitle")
-            if title_elem is not None:
-                title = "".join(title_elem.itertext()).strip()
-
-            ab_elem = art_elem.find("Abstract")
-            if ab_elem is not None:
-                sections: list[str] = []
-                for child in ab_elem.findall("AbstractText"):
-                    label = child.get("Label") or child.get("NlmCategory")
-                    text = "".join(child.itertext()).strip()
-                    if label:
-                        sections.append(f"{label}: {text}")
-                    elif text:
-                        sections.append(text)
-                if sections:
-                    abstract = "\n\n".join(sections)
-
-            authors_elem = art_elem.find("AuthorList")
-            if authors_elem is not None:
-                for author in authors_elem.findall("Author"):
-                    collective = author.findtext("CollectiveName")
-                    if collective:
-                        authors.append(collective.strip())
-                        continue
-                    last = author.findtext("LastName")
-                    fore = author.findtext("ForeName")
-                    initials = author.findtext("Initials")
-                    if last and initials:
-                        authors.append(f"{last} {initials}")
-                    elif last and fore:
-                        authors.append(f"{last}, {fore}")
-                    elif last:
-                        authors.append(last)
-
-            # Year extraction
-            year_str = art_elem.findtext("Journal/JournalIssue/PubDate/Year") or art_elem.findtext(
-                "ArticleDate/Year"
-            )
-            if not year_str:
-                medline_date = art_elem.findtext("Journal/JournalIssue/PubDate/MedlineDate")
-                if medline_date:
-                    m = YEAR_PATTERN.search(medline_date)
-                    if m:
-                        year_str = m.group(1)
-            if year_str and year_str.isdigit():
-                year = int(year_str)
-
-            # Journal
-            journal = (
-                art_elem.findtext("Journal/Title")
-                or art_elem.findtext("Journal/ISOAbbreviation")
-                or medline.findtext("MedlineJournalInfo/MedlineTA")
-            )
-
-            # DOI
-            for eloc in art_elem.findall("ELocationID"):
-                if eloc.get("EIdType") == "doi" and eloc.text:
-                    doi = eloc.text.strip()
-                    break
-
-            # Publication types
-            pt_list = art_elem.find("PublicationTypeList")
-            if pt_list is not None:
-                pub_types = [
-                    pt.text.strip() for pt in pt_list.findall("PublicationType") if pt.text
-                ]
-
-        # DOI from PubmedData if not yet found, and the PubMed Central ID
-        pmcid: str | None = None
-        for art_id in article.findall("PubmedData/ArticleIdList/ArticleId"):
-            if art_id.get("IdType") == "doi" and art_id.text and not doi:
-                doi = art_id.text.strip()
-            if art_id.get("IdType") == "pmc" and art_id.text and not pmcid:
-                pmcid = art_id.text.strip()
-
-        # Registry IDs from DataBankList, which sits under Article. It also lists sequence and
-        # data repositories (GenBank, PDB, ...), so keep only trial registries.
-        for bank in medline.findall("Article/DataBankList/DataBank"):
-            if (bank.findtext("DataBankName") or "").strip() not in TRIAL_REGISTRY_DATABANKS:
-                continue
-            for acc in bank.findall("AccessionNumberList/AccessionNumber"):
-                if acc.text:
-                    registry_ids.append(acc.text.strip())
-
-        # Registry IDs from abstract and title
-        combined_text = f"{title} {abstract or ''}"
-        for nct in NCT_PATTERN.findall(combined_text):
-            registry_ids.append(nct.upper())
-        for eudra in EUDRACT_PATTERN.findall(combined_text):
-            registry_ids.append(eudra)
-
-        # Deduplicate registry_ids preserving order
-        unique_reg_ids = tuple(dict.fromkeys(registry_ids))
-
-        record = SourceRecord(
-            occurrence_id=new_id(),
+        pmid = str(item.get("PMID") or item.get("id") or "").strip()
+        bank_accessions = [
+            str(f.get("value", "")).strip()
+            for f in source_fields(item)
+            if isinstance(f.get("name"), str)
+            and f["name"].startswith("DataBank/")
+            and f["name"].removeprefix("DataBank/").strip() in TRIAL_REGISTRY_DATABANKS
+            and str(f.get("value", "")).strip()
+        ]
+        rec = csl_to_source_record(
+            item,
+            ordinal=ordinal,
+            raw_hash=raw_hash,
             source="pubmed",
             provider_record_id=pmid,
-            ordinal=ordinal,
-            title=title,
-            abstract=abstract,
-            authors=tuple(authors),
-            year=year,
-            journal=journal,
-            doi=doi,
-            pmid=pmid,
-            pmcid=pmcid,
-            registry_ids=unique_reg_ids,
-            publication_types=tuple(pub_types),
-            raw_hash=raw_hash,
         )
-        records.append(record)
+        if bank_accessions:
+            rec = rec.model_copy(
+                update={"registry_ids": tuple(dict.fromkeys((*bank_accessions, *rec.registry_ids)))}
+            )
+        records.append(rec)
         ordinal += 1
 
     return records

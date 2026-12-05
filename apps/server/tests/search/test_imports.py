@@ -60,8 +60,8 @@ def test_cochrane_central_ris_import(pg: Tx, project_id: uuid.UUID, actor_id: uu
     assert rec0.provider_record_id == "CN-01077759"
     assert "TRAFFIC and TRANSPORT" in (rec0.abstract or "")
     assert rec0.year == 2015
-    assert rec0.doi == "10.1056/NEJMoa1409547"
-    assert "Wainwright, CE" in rec0.authors
+    assert rec0.doi == "10.1056/nejmoa1409547"
+    assert "Wainwright, C. E." in rec0.authors
     assert "NCT01807897" in rec0.registry_ids
 
     # Second record with EudraCT number
@@ -227,13 +227,13 @@ def test_list_executions(pg: Tx, project_id: uuid.UUID, actor_id: uuid.UUID) -> 
     ("data", "format", "error"),
     [
         (b"TY  - JOUR\nTI  - x\nER  - \n", "endnote", "unsupported import format 'endnote'"),
-        # The last record has no `ER`, which rispy would drop without a word.
+        # The last record has no `ER`, which must be rejected as truncated.
         (
             (FIXTURES / "central_export.ris").read_bytes() + b"TY  - JOUR\nTI  - cut off\n",
             "central",
-            "3 TY lines but 2 readable records",
+            "has no ER",
         ),
-        ((FIXTURES / "ctis_export.csv").read_bytes(), "ris", "0 TY lines"),
+        ((FIXTURES / "ctis_export.csv").read_bytes(), "ris", "RIS:"),
         ((FIXTURES / "central_export.ris").read_bytes(), "ctis", "CSV header needs"),
         ("Trial Title,EU CT Number\nCaf\u00e9,1\n".encode("latin-1"), "ctis", "not valid UTF-8"),
         # An unterminated quote would otherwise swallow the rest of the file into one field.

@@ -30,9 +30,9 @@ from urllib.parse import quote, urlencode
 from uuid import UUID
 
 import httpx2
+import pinakes
 import pymupdf
 import pytest
-import rispy
 import yaml
 from fastapi.testclient import TestClient
 
@@ -511,12 +511,11 @@ def test_a_lead_uploads_a_folder_of_pdfs_and_exports_what_is_still_missing(
         params={"format": "ris"},
         headers={"X-Kittum-Reviewer": review.lead},
     )
-    (entry,) = rispy.loads(ris.text)
-    assert entry["doi"].lower() == LANCET_DOI
-    assert "Kittum has no usable full text for this report." in entry["notes"]
-    assert any(
-        note.startswith("Sources tried: PubMed Central; OpenAlex") for note in entry["notes"]
-    )
+    (entry,) = pinakes.read(ris.text, "ris")["references"]
+    assert entry["DOI"].lower() == LANCET_DOI
+    notes = str(entry.get("note") or "").splitlines()
+    assert "Kittum has no usable full text for this report." in notes
+    assert any(note.startswith("Sources tried: PubMed Central; OpenAlex") for note in notes)
 
     for path in ("retrieval/missing", "retrieval/uploads", "retrieval/missing/export"):
         assert (

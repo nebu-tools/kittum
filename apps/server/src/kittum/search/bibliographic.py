@@ -1,5 +1,6 @@
-"""Parsers for bibliographic database exports: PubMed's MEDLINE format (NBIB), Scopus CSV, Web of
-Science (plain text and tab-delimited), and a team's own list of records as CSV or XLSX.
+"""Parsers for bibliographic database exports: RIS, PubMed's MEDLINE format (NBIB), Web of Science
+(plain text and tab-delimited), BibTeX, CSL-JSON (all via Pinakes), Scopus CSV, and a team's own
+list of records as CSV or XLSX.
 
 Every parser takes the decoded file and returns `SourceRecord`s in file order, with the
 database's own accession (PMID, Scopus EID, Web of Science UT) as the provider record ID. A file
@@ -9,14 +10,17 @@ that is not in the format it was imported as is an error, never an empty search.
 import csv
 import io
 import re
+from collections.abc import Mapping
 from datetime import date, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+import pinakes
 
 from kittum.core import new_id
 from kittum.search.models import SourceRecord
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Iterable, Sequence
 
 NCT_PATTERN = re.compile(r"(?i)\b(NCT\d{8})\b")
 EUDRACT_PATTERN = re.compile(r"\b(\d{4}-\d{6}-\d{2}(?:-\d{2})?)\b")
@@ -87,213 +91,239 @@ def _record(
     )
 
 
-# PubMed's MEDLINE format, as "Send to: Citation manager" saves it (.nbib) and as EFetch returns
-# it with `rettype=medline`. The element list is at
-# https://www.nlm.nih.gov/bsd/mms/medlineelements.html: a tag of up to four characters padded to
-# four, "- ", then the value; a value continues on lines indented by six spaces; a blank line ends
-# a record, and every record starts with PMID.
-_MEDLINE_LINE = re.compile(r"^([A-Z][A-Z0-9 ]{3})- ?(.*)$")
-_DOI_SUFFIX = re.compile(r"\s*\[doi\]\s*$", re.I)
+def format_csl_author(author: Mapping[str, Any]) -> str:
+    """Format a CSL-JSON name object as a single display string."""
+    literal = author.get("literal")
+    if isinstance(literal, str) and literal.strip():
+        return literal.strip()
+    family_parts = [
+        str(author[k]).strip() for k in ("non-dropping-particle", "family") if author.get(k)
+    ]
+    family = " ".join(p for p in family_parts if p)
+    if suffix := author.get("suffix"):
+        family = f"{family} {str(suffix).strip()}".strip()
+    given_parts = [str(author[k]).strip() for k in ("given", "dropping-particle") if author.get(k)]
+    given = " ".join(p for p in given_parts if p)
+    if family and given:
+        return f"{family}, {given}"
+    return family or given
 
 
-def _tagged_fields(lines: Sequence[str], tag: re.Pattern[str], indent: str) -> list[list[str]]:
-    """Group a tagged file's lines into (tag, value) pairs, with continuation lines joined."""
-    fields: list[list[str]] = []
-    for line in lines:
-        if not line.strip():
-            continue
-        if line.startswith(indent) and fields:
-            fields[-1][1] += " " + line.strip()
-            continue
-        m = tag.match(line)
-        if m is None:
-            raise ValueError(f"line {line[:40]!r} is neither a tagged field nor a continuation")
-        fields.append([m.group(1).strip(), m.group(2).strip()])
-    return fields
+def csl_year(item: Mapping[str, Any]) -> int | None:
+    """Extract a 4-digit publication year from a CSL-JSON `issued` date."""
+    issued = item.get("issued")
+    if not isinstance(issued, Mapping):
+        return None
+    date_parts = issued.get("date-parts")
+    if (
+        isinstance(date_parts, list)
+        and date_parts
+        and isinstance(date_parts[0], list)
+        and date_parts[0]
+    ):
+        year = parse_year(date_parts[0][0])
+        if year is not None:
+            return year
+    return parse_year(issued.get("raw") or issued.get("literal"))
+
+
+def source_fields(item: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    custom = item.get("custom")
+    if not isinstance(custom, Mapping):
+        return []
+    fields = custom.get("source-fields")
+    if not isinstance(fields, list):
+        return []
+    return [f for f in fields if isinstance(f, Mapping)]
+
+
+def csl_to_source_record(
+    item: Mapping[str, Any],
+    *,
+    ordinal: int,
+    raw_hash: str,
+    source: str,
+    provider_record_id: str | None = None,
+    default_pub_types: tuple[str, ...] = (),
+    extra_registry_text: Iterable[str] = (),
+    include_database_as_journal: bool = False,
+) -> SourceRecord:
+    """Convert a Pinakes CSL-JSON reference dict into a Kittum `SourceRecord`."""
+    custom = item.get("custom") if isinstance(item.get("custom"), Mapping) else {}
+    accession = custom.get("accession-number") if isinstance(custom, Mapping) else None
+    doi = item.get("DOI") if isinstance(item.get("DOI"), str) else None
+    pmid = item.get("PMID") if isinstance(item.get("PMID"), str) else None
+    pmcid = item.get("PMCID") if isinstance(item.get("PMCID"), str) else None
+    item_id = item.get("id") if isinstance(item.get("id"), str) else None
+
+    resolved_id = (
+        provider_record_id
+        or (str(accession).strip() if accession else None)
+        or (item_id.strip() if item_id else None)
+        or pmid
+        or doi
+        or f"{source}-{ordinal}"
+    )
+
+    raw_authors = item.get("author")
+    authors = (
+        [format_csl_author(a) for a in raw_authors if isinstance(a, Mapping)]
+        if isinstance(raw_authors, list)
+        else []
+    )
+
+    journal = item.get("container-title") or item.get("container-title-short")
+    if not journal and include_database_as_journal and isinstance(custom, Mapping):
+        journal = custom.get("database")
+
+    pub_types_raw = custom.get("publication-type") if isinstance(custom, Mapping) else None
+    if isinstance(pub_types_raw, list) and pub_types_raw:
+        pub_types: list[str] = [str(t).strip() for t in pub_types_raw if str(t).strip()]
+    elif default_pub_types:
+        pub_types = list(default_pub_types)
+    else:
+        csl_type = item.get("type")
+        pub_types = [str(csl_type)] if isinstance(csl_type, str) and csl_type else []
+
+    note = item.get("note") if isinstance(item.get("note"), str) else None
+    extra_texts = list(extra_registry_text)
+    if note:
+        extra_texts.append(note)
+    extra_texts.append(resolved_id)
+
+    return _record(
+        source=source,
+        provider_record_id=resolved_id,
+        ordinal=ordinal,
+        title=str(item.get("title") or "").strip(),
+        abstract=str(item["abstract"]).strip() if item.get("abstract") else None,
+        authors=authors,
+        year=csl_year(item),
+        journal=str(journal).strip() if journal else None,
+        doi=doi,
+        pmid=pmid,
+        pmcid=pmcid,
+        publication_types=pub_types,
+        raw_hash=raw_hash,
+        extra_registry_text=extra_texts,
+    )
+
+
+def _check_pinakes_errors(
+    result: Mapping[str, Any],
+    *,
+    format_label: str,
+    text: str,
+    reject_codes: frozenset[str] = frozenset(),
+) -> list[Mapping[str, Any]]:
+    diagnostics = result.get("diagnostics") or []
+    for diag in diagnostics:
+        code = diag.get("code", "")
+        severity = diag.get("severity", "")
+        if severity == "error" or code in reject_codes:
+            msg = diag.get("message") or f"invalid {format_label} input"
+            raise ValueError(f"{format_label}: {msg}")
+    refs = result.get("references") or []
+    if not refs and text.strip():
+        raise ValueError(f"{format_label}: input has no readable records")
+    return refs
 
 
 def parse_nbib(text: str, raw_hash: str, source: str) -> list[SourceRecord]:
-    """PubMed MEDLINE format (.nbib): one record per PMID."""
-    blocks: list[list[str]] = []
-    for line in text.splitlines():
-        if line.startswith("PMID-"):
-            blocks.append([])
-        if blocks:
-            blocks[-1].append(line)
-        elif line.strip():
-            raise ValueError("an NBIB file starts with a PMID line; this one does not")
-    if not blocks:
-        if text.strip():
-            raise ValueError("NBIB file has no PMID lines")
+    """PubMed MEDLINE format (.nbib): one record per PMID, parsed via Pinakes."""
+    if not text.strip():
         return []
-    records = []
-    for ordinal, block in enumerate(blocks):
-        fields: dict[str, list[str]] = {}
-        for tag, value in _tagged_fields(block, _MEDLINE_LINE, "      "):
-            fields.setdefault(tag, []).append(value)
-        pmid = fields["PMID"][0].strip()
+    result = pinakes.read(text, "medline")
+    refs = _check_pinakes_errors(result, format_label="NBIB", text=text)
+    records: list[SourceRecord] = []
+    for ordinal, item in enumerate(refs):
+        pmid = str(item.get("PMID") or item.get("id") or "").strip()
         if not pmid.isdigit():
             raise ValueError(f"NBIB record {ordinal + 1} has PMID {pmid!r}, not a number")
-        dois = [
-            _DOI_SUFFIX.sub("", v)
-            for v in fields.get("AID", []) + fields.get("LID", [])
-            if _DOI_SUFFIX.search(v)
+        si_values = [
+            str(f.get("value", ""))
+            for f in source_fields(item)
+            if f.get("name") == "SI" and f.get("value")
         ]
-        pmc = next(iter(fields.get("PMC", [])), None)
-        # Individual authors in PubMed's "Last Initials" form, as the XML import writes them, and
-        # group authors after them.
-        authors = fields.get("AU", []) + fields.get("CN", [])
         records.append(
-            _record(
+            csl_to_source_record(
+                item,
+                ordinal=ordinal,
+                raw_hash=raw_hash,
                 source=source,
                 provider_record_id=pmid,
-                ordinal=ordinal,
-                title=" ".join(fields.get("TI", []) or fields.get("BTI", [])).strip(),
-                abstract=" ".join(fields.get("AB", [])).strip() or None,
-                authors=authors,
-                year=parse_year(next(iter(fields.get("DP", [])), None)),
-                journal=next(iter(fields.get("JT", []) or fields.get("TA", [])), None),
-                doi=dois[0] if dois else None,
-                pmid=pmid,
-                pmcid=pmc,
-                publication_types=fields.get("PT", []),
-                raw_hash=raw_hash,
-                extra_registry_text=fields.get("SI", []),
+                extra_registry_text=si_values,
             )
         )
     return records
 
 
-# Web of Science's field tags (https://webofscience.help.clarivate.com/en-us/Content/
-# wos-core-collection/wos-full-record.htm, "Field tags"): PT publication type, AU authors, TI
-# title, SO source, DT document type, AB abstract, PY year, DI DOI, PM PMID, UT accession number.
-# The plain-text export starts with "FN Clarivate Analytics Web of Science" and "VR 1.0", gives a
-# two-character tag, a space, and the value, continues values on lines indented by three spaces
-# (one author per line), ends each record with ER, and ends the file with EF. The tab-delimited
-# export has the same tags as its header row and "; " between authors.
-_WOS_LINE = re.compile(r"^([A-Z][A-Z0-9])(?: (.*))?$")
-_WOS_LIST_TAGS = {"AU", "AF", "GP", "CA"}
-
-
-def _wos_record(
-    fields: Mapping[str, str | list[str]], ordinal: int, raw_hash: str, source: str
-) -> SourceRecord:
-    def one(tag: str) -> str | None:
-        value = fields.get(tag)
-        if isinstance(value, list):
-            value = " ".join(value)
-        return value.strip() if value and value.strip() else None
-
-    def many(tag: str) -> list[str]:
-        value = fields.get(tag)
-        if isinstance(value, list):
-            return [v.strip() for v in value if v.strip()]
-        return [v.strip() for v in (value or "").split(";") if v.strip()]
-
-    accession = one("UT")
-    title = one("TI")
-    if not accession:
-        raise ValueError(f"Web of Science record {ordinal + 1} has no accession number (UT)")
-    if not title:
-        raise ValueError(f"Web of Science record {accession} has no title (TI)")
-    pub_types = [t.strip() for t in (one("DT") or "").split(";")]
-    return _record(
-        source=source,
-        provider_record_id=accession,
-        ordinal=ordinal,
-        title=title,
-        abstract=one("AB"),
-        authors=many("AU") + many("CA") + many("GP"),
-        year=parse_year(one("PY") or one("EA")),
-        journal=one("SO"),
-        doi=one("DI"),
-        pmid=one("PM"),
-        publication_types=pub_types,
-        raw_hash=raw_hash,
-    )
-
-
 def parse_wos(text: str, raw_hash: str, source: str) -> list[SourceRecord]:
-    """Web of Science, plain text ("FN Clarivate ...") or tab-delimited (a header of field tags)."""
+    """Web of Science, plain text ("FN Clarivate ...") or tab-delimited (a header of field tags),
+    parsed via Pinakes."""
     first = text.lstrip().split("\n", 1)[0]
     if first.startswith("FN "):
-        return _parse_wos_plain(text, raw_hash, source)
-    if "\t" in first and {"UT", "TI"} <= {c.strip() for c in first.split("\t")}:
-        return _parse_wos_tab(text, raw_hash, source)
-    raise ValueError(
-        "not a Web of Science export: a plain-text file starts with FN, and a tab-delimited "
-        "file starts with a header of field tags that has UT and TI"
+        fmt = "wos"
+        reject_codes = frozenset({"wos.missing-ef", "wos.missing-er"})
+    elif "\t" in first and {"UT", "TI"} <= {c.strip() for c in first.split("\t")}:
+        fmt = "wos-tab"
+        reject_codes = frozenset()
+    else:
+        raise ValueError(
+            "not a Web of Science export: a plain-text file starts with FN, and a tab-delimited "
+            "file starts with a header of field tags that has UT and TI"
+        )
+    result = pinakes.read(text, fmt)
+    refs = _check_pinakes_errors(
+        result, format_label="Web of Science", text=text, reject_codes=reject_codes
     )
-
-
-def _parse_wos_plain(text: str, raw_hash: str, source: str) -> list[SourceRecord]:
     records: list[SourceRecord] = []
-    block: list[str] | None = None
-    ended = False
-    for line in text.splitlines():
-        if line.startswith(("FN ", "VR ")) and block is None and not records:
-            continue
-        if line.rstrip() == "EF":
-            ended = True
-            break
-        if line.startswith("PT "):
-            if block is not None:
-                raise ValueError(f"Web of Science record {len(records) + 1} has no ER line")
-            block = []
-        if block is None:
-            if line.strip():
-                raise ValueError(f"line {line[:40]!r} is outside a Web of Science record")
-            continue
-        if line.rstrip() == "ER":
-            fields: dict[str, str | list[str]] = {}
-            for tag, value in _tagged_fields(block, _WOS_LINE, "   "):
-                fields[tag] = value
-            # Authors continue one per line; every other field continues as running text.
-            for tag in _WOS_LIST_TAGS:
-                if tag in fields:
-                    fields[tag] = _continuation_list(block, tag)
-            records.append(_wos_record(fields, len(records), raw_hash, source))
-            block = None
-            continue
-        block.append(line)
-    if block is not None:
-        raise ValueError(f"Web of Science record {len(records) + 1} has no ER line")
-    if not ended:
-        raise ValueError("the Web of Science file has no EF line, so it may be cut off")
-    return records
-
-
-def _continuation_list(block: Sequence[str], tag: str) -> list[str]:
-    values: list[str] = []
-    inside = False
-    for line in block:
-        if line.startswith(f"{tag} "):
-            inside = True
-            values.append(line[3:].strip())
-        elif inside and line.startswith("   "):
-            values.append(line.strip())
-        else:
-            inside = False
-    return values
-
-
-def _parse_wos_tab(text: str, raw_hash: str, source: str) -> list[SourceRecord]:
-    rows = [
-        [str(c) for c in r]
-        for r in _rows(csv.reader(io.StringIO(text), delimiter="\t", quoting=csv.QUOTE_NONE))
-    ]
-    header, *body = rows
-    keys = [h.strip() for h in header]
-    records = []
-    for ordinal, row in enumerate(body):
-        if len(row) > len(keys) and any(cell.strip() for cell in row[len(keys) :]):
-            raise ValueError(
-                f"Web of Science record {ordinal + 1} has {len(row)} fields; "
-                f"the header has {len(keys)}"
+    for ordinal, item in enumerate(refs):
+        custom = item.get("custom") if isinstance(item.get("custom"), Mapping) else {}
+        accession = (
+            str(custom.get("accession-number") or item.get("id") or "").strip()
+            if isinstance(custom, Mapping)
+            else str(item.get("id") or "").strip()
+        )
+        title = str(item.get("title") or "").strip()
+        if not accession:
+            raise ValueError(f"Web of Science record {ordinal + 1} has no accession number (UT)")
+        if not title:
+            raise ValueError(f"Web of Science record {accession} has no title (TI)")
+        records.append(
+            csl_to_source_record(
+                item,
+                ordinal=ordinal,
+                raw_hash=raw_hash,
+                source=source,
+                provider_record_id=accession,
             )
-        fields: dict[str, str | list[str]] = {k: v for k, v in zip(keys, row, strict=False) if k}
-        records.append(_wos_record(fields, ordinal, raw_hash, source))
+        )
     return records
+
+
+def parse_bibtex(text: str, raw_hash: str, source: str) -> list[SourceRecord]:
+    """BibTeX / BibLaTeX (.bib) export, parsed via Pinakes."""
+    if not text.strip():
+        return []
+    result = pinakes.read(text, "bibtex")
+    refs = _check_pinakes_errors(result, format_label="BibTeX", text=text)
+    return [
+        csl_to_source_record(item, ordinal=ordinal, raw_hash=raw_hash, source=source)
+        for ordinal, item in enumerate(refs)
+    ]
+
+
+def parse_csl_json(text: str, raw_hash: str, source: str) -> list[SourceRecord]:
+    """CSL-JSON (.json) export, parsed via Pinakes."""
+    if not text.strip():
+        return []
+    result = pinakes.read(text, "csl-json")
+    refs = _check_pinakes_errors(result, format_label="CSL-JSON", text=text)
+    return [
+        csl_to_source_record(item, ordinal=ordinal, raw_hash=raw_hash, source=source)
+        for ordinal, item in enumerate(refs)
+    ]
 
 
 # A table of records, as a CSV or a spreadsheet's first sheet. The first non-empty row names the
