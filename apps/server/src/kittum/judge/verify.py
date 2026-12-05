@@ -14,10 +14,15 @@ A `not_met` stands only if all of these hold:
    `kittum.judge.languages`: English and German).
 3. The quote lies within one sentence.
 4. The quote contains a key term of the condition: the protocol's `keywords` if it has any,
-   otherwise the content words of those wordings. Terms match as whole words with one
-   inflection (-s, -es, -en, -e, -n) and each language's small table of equivalent spellings. A
-   term that differs from a key term only by a negating compound prefix ("non-smokers",
-   "nicht-") does not count, and a match on a prefixed term is not read.
+   otherwise the content words of those wordings. On an affirmative study-design inclusion
+   criterion, standard non-trial study designs (`other_designs` in `kittum.judge.languages`) and
+   the wording's own design-identifying terms ("randomized", "trial") are also recognized so
+   quotes naming another design or directly negating the required design are not downgraded as
+   off-criterion. Terms match as whole words with English/German inflections (-s, -es, -en, -e,
+   -n, -ies/-y, -ed, -ing, -ise/-ize) and each language's table of equivalent spellings. A term
+   that differs from a key term only by a negating compound prefix ("non-smokers", "nicht-") does
+   not count, and a match on a prefixed term is not read, unless it is an explicit other-design
+   term on a study-design inclusion criterion ("non-randomized").
 5. The quote is positively in one of those languages: it has a function word of one (or is
    made only of the condition's own terms and digits), and no token, in any case, that could be
    a function word or negation of another language ("non", "sin", "pas").
@@ -159,6 +164,8 @@ _ACRONYMS = _vocabulary("hr ci os iv sc im po ae uk us eu")
 
 # Inflections a term may carry, longest first, and spellings that differ by more.
 _SUFFIXES = ("es", "en", "s", "e", "n")
+_VERB_SUFFIXES = ("ing", "ed")
+_ISE_SUFFIX = re.compile(r"is(e|ed|es|ing|ation)$")
 _EQUIVALENT = {k: v for lang in _ALL for k, v in lang.equivalents.items()}
 
 _WINDOW = 3  # a negation cue negates a key term at most this many tokens later
@@ -175,26 +182,23 @@ _COORDINATION = re.compile(
     re.IGNORECASE,
 )
 
-# Where a record says what its own study is, so that the noun phrase after it names its design:
-# "This study was a ...", "This was a ...", "We conducted a ...", "Design: ...", and the title's
-# "...: a ...". The phrase runs to the first function word and ends in a design noun.
+# Where a record says what its own study is, so that the noun phrase after it names its design
+# (e.g. "This study was a ...", "We conducted a ...", "In this ...", "Design: ...", or a title
+# subtitle). The phrase runs to the first function word and ends in a design noun.
 _SELF_DESCRIPTION = re.compile(
-    r"(?:(?:methods?|design|study\s+design)\s*:\s*)?"
-    r"(?:(?:this|our|the(?:\s+present|\s+current)?)\s+(?:study|trial|analysis|work|paper|report)"
-    r"\s+(?:is|was)|this\s+(?:is|was)|we\s+(?:conducted|performed|carried\s+out|undertook|report"
-    r"|present|designed))\s+an?\s+"
-    r"|(?:design|study\s+design|study\s+type)\s*:\s*(?:an?\s+)?",
+    _alternatives(p for lang in _ALL for p in lang.self_descriptions),
     re.IGNORECASE,
 )
-_SUBTITLE = re.compile(r"\s*(?:an?\s+)?", re.IGNORECASE)
+_SUBTITLE = re.compile(r"\s*(?:an?\s+|eine?[mnrs]?\s+)?", re.IGNORECASE)
 # What a study measures with, not what it is: alone ("a survey") or placed in time or among
 # people ("a cross-sectional survey at baseline", "... of participants"), never another design.
 _MEASUREMENTS = _vocabulary(
     """survey surveys questionnaire questionnaires interview interviews assessment assessments"""
 )
 _DESIGN_NOUNS = (
-    _vocabulary("""study studies design analysis analyses review reviews series""") | _MEASUREMENTS
+    frozenset().union(*(_vocabulary(lang.design_nouns) for lang in _ALL)) | _MEASUREMENTS
 )
+_TRIAL_IDENTIFIERS = _vocabulary("trial trials experiment experiments")
 _PLACED = _vocabulary("at among")  # "a cohort study at baseline" is a measurement too
 _MEASURED = _PLACED | _vocabulary("of in during with from for on to by")
 
@@ -299,6 +303,13 @@ def _tokens(text: str, offset: int = 0) -> list[tuple[str, int, int, str]]:
 def _term(word: str) -> str:
     """A whole word without one inflection: "patients" and "Patienten" are both "patient"."""
     word = _EQUIVALENT.get(word, word)
+    if len(word) >= 7:
+        word = _ISE_SUFFIX.sub(r"iz\1", word)
+    if word.endswith("ies") and len(word) >= 5:
+        return word[:-3] + "y"
+    for suffix in _VERB_SUFFIXES:
+        if word.endswith(suffix) and len(word) - len(suffix) >= 4:
+            return word[: -len(suffix)]
     for suffix in _SUFFIXES:
         if word.endswith(suffix) and len(word) - len(suffix) >= 3:
             return word[: -len(suffix)]
@@ -326,8 +337,90 @@ def _wording_terms(criterion: Criterion) -> frozenset[str]:
     return frozenset(_term(w) for t in _wordings(criterion) for w, *_ in _tokens(t) if _content(w))
 
 
+_BUILTIN_NON_TRIAL_DESIGNS: frozenset[tuple[str, ...]] = frozenset(
+    tuple(_term(w) for w, *_ in _tokens(d) if w not in _PUNCTUATION)
+    for lang in _ALL
+    for d in lang.other_designs
+)
+_BUILTIN_NON_RANDOMIZED_DESIGNS: frozenset[tuple[str, ...]] = frozenset(
+    tuple(_term(w) for w, *_ in _tokens(d) if w not in _PUNCTUATION)
+    for lang in _ALL
+    for d in lang.non_randomized_designs
+)
+_BUILTIN_UNCONTROLLED_DESIGNS: frozenset[tuple[str, ...]] = frozenset(
+    tuple(_term(w) for w, *_ in _tokens(d) if w not in _PUNCTUATION)
+    for lang in _ALL
+    for d in lang.uncontrolled_designs
+)
+_TRIAL_IDENTIFIER_STEMS: frozenset[str] = frozenset(_term(w) for w in _TRIAL_IDENTIFIERS)
+_GENERIC_DESIGN_NOUN_KEYS: frozenset[tuple[str, ...]] = frozenset(
+    (_term(w),) for w in _DESIGN_NOUNS
+)
+
+
+def _is_affirmative_study_type(criterion: Criterion) -> bool:
+    """Whether `criterion` is an affirmative inclusion criterion on study design."""
+    if criterion.slot != "study_type" or criterion.polarity != "include":
+        return False
+    wordings = _wordings(criterion)
+    return bool(wordings) and all(_condition_negative(w) is False for w in wordings)
+
+
+def _requires_randomized(criterion: Criterion) -> bool:
+    """Whether a study-type criterion's wording explicitly requires randomization."""
+    own = _wording_terms(criterion)
+    return any(t.startswith("random") or t == "rct" for t in own)
+
+
+def _requires_controlled(criterion: Criterion) -> bool:
+    """Whether a study-type criterion's wording explicitly requires a control/comparator arm."""
+    own = _wording_terms(criterion)
+    return any(
+        t.startswith(("controll", "kontroll", "compar", "vergleich", "multi-arm")) for t in own
+    )
+
+
+def _requires_trial(criterion: Criterion) -> bool:
+    """Whether a study-type criterion's wording requires an interventional trial."""
+    own = _wording_terms(criterion)
+    return _requires_randomized(criterion) or any(t in _TRIAL_IDENTIFIER_STEMS for t in own)
+
+
+def _design_wording_terms(criterion: Criterion) -> tuple[tuple[str, ...], ...]:
+    """Trial-identifying terms of a study-type criterion's own wording (e.g. "randomized",
+    "trial", "rct", "randomized controlled trial"), excluding generic modifiers ("controlled",
+    "blinded") and generic nouns ("study", "design") so non-RCT criteria keep their own
+    discriminating words and negated alternative designs do not match on a generic noun."""
+    own = _wording_terms(criterion)
+    terms: set[tuple[str, ...]] = {
+        (t,) for t in own if t.startswith("random") or t == "rct" or t in _TRIAL_IDENTIFIER_STEMS
+    }
+    if any(t.startswith("random") for t in own) and "trial" in own:
+        terms.add(("randomiz", "controll", "trial"))
+    return tuple(sorted(terms))
+
+
 def _key_terms(criterion: Criterion) -> tuple[tuple[str, ...], ...]:
-    """Each key term as a sequence of stems: the protocol's keywords, else the wording's terms."""
+    """Each key term as a sequence of stems: the protocol's keywords, else the wording's terms.
+
+    On an affirmative study-type inclusion criterion, built-in non-trial designs (when the wording
+    requires a trial) and the wording's own design-identifying terms are also included so quotes
+    naming another design or directly negating the required design are not downgraded as
+    off-criterion.
+    """
+    if _is_affirmative_study_type(criterion):
+        terms: set[tuple[str, ...]] = set(_other_designs(criterion))
+        design_own = _design_wording_terms(criterion)
+        if design_own:
+            terms.update(design_own)
+        elif not criterion.keywords:
+            terms.update((t,) for t in _wording_terms(criterion))
+        if criterion.keywords:
+            terms.update(
+                tuple(_term(w) for w, *_ in _tokens(k) if w not in _PUNCTUATION)
+                for k in criterion.keywords
+            )
+        return tuple(sorted(terms))
     if criterion.keywords:
         return tuple(
             tuple(_term(w) for w, *_ in _tokens(k) if w not in _PUNCTUATION)
@@ -403,9 +496,25 @@ def _related(word: str, terms: frozenset[str]) -> bool:
 
 
 def _other_designs(criterion: Criterion) -> frozenset[tuple[str, ...]]:
-    """Key terms with a word the wording does not have: on a design criterion, other designs."""
+    """Alternative designs distinct from an affirmative study-type inclusion criterion's own
+    wording: protocol keywords plus built-in designs strictly incompatible with the criterion's
+    stated requirement."""
+    if not _is_affirmative_study_type(criterion):
+        return frozenset()
     own = _wording_terms(criterion)
-    return frozenset(k for k in _key_terms(criterion) if any(not _related(t, own) for t in k))
+    candidates: set[tuple[str, ...]] = set()
+    if criterion.keywords:
+        candidates.update(
+            tuple(_term(w) for w, *_ in _tokens(k) if w not in _PUNCTUATION)
+            for k in criterion.keywords
+        )
+    if _requires_trial(criterion):
+        candidates.update(_BUILTIN_NON_TRIAL_DESIGNS)
+    if _requires_randomized(criterion):
+        candidates.update(_BUILTIN_NON_RANDOMIZED_DESIGNS)
+    if _requires_randomized(criterion) or _requires_controlled(criterion):
+        candidates.update(_BUILTIN_UNCONTROLLED_DESIGNS)
+    return frozenset(k for k in candidates if k and any(not _related(t, own) for t in k))
 
 
 def _names_required_design(criterion: Criterion, source: str) -> bool:
@@ -413,7 +522,7 @@ def _names_required_design(criterion: Criterion, source: str) -> bool:
     spelling, outside the other designs' own words, or for a randomized design any hint of
     random allocation ("RCT", "assigned by lottery", "Zufallsprinzip")."""
     own = _wording_terms(criterion)
-    if any(t.startswith("random") for t in own) and _RANDOM_ALLOCATION.search(_fold(source)):
+    if _requires_randomized(criterion) and _RANDOM_ALLOCATION.search(_fold(source)):
         return True
     tokens = _tokens(source)
     words = [_term(w) for w, *_ in tokens]
@@ -521,10 +630,14 @@ def _anchored_negation(criterion: Criterion, source: str, span: Span) -> _Readin
         if all(inside[i : i + len(key)]) and tuple(words[i : i + len(key)]) == key
     ]
     anchors = sorted({i for i, _ in matches})
-    keys = {t for key in _key_terms(criterion) for t in key}
+    others = _other_designs(criterion)
+    other_words = {t for key in others for t in key}
+    keys = {t for key in _key_terms(criterion) for t in key} - other_words
     quoted = {w for w, i in zip(words, inside, strict=True) if i}
     if any(
-        _unprefixed(q) == _unprefixed(k) and (_PREFIX.match(q) or _PREFIX.match(k))
+        _unprefixed(q) == _unprefixed(k)
+        and (_PREFIX.match(q) or _PREFIX.match(k))
+        and q not in other_words
         for q in quoted
         for k in keys
     ):
@@ -541,7 +654,6 @@ def _anchored_negation(criterion: Criterion, source: str, span: Span) -> _Readin
         return _Reading("negation")  # a negation outside the quote may reverse it
     if any(not any(_negates(raw, c, a) for a in anchors) for c in cues):
         return _Reading("negation")  # a negation the key term does not explain
-    others = _other_designs(criterion)
     phrase = {(s, e) for _, s, e in _design_phrase(source, start, end)}
     reading = _Reading(
         None,
@@ -552,12 +664,23 @@ def _anchored_negation(criterion: Criterion, source: str, span: Span) -> _Readin
             if key in others
         ),
     )
-    negated = [a for a in anchors if any(_negates(raw, c, a) for c in cues)]
+    negated_positions = {
+        j
+        for i, key in matches
+        if any(_negates(raw, c, i) for c in cues)
+        for j in range(i, i + len(key))
+    }
+    negated = [a for a in anchors if a in negated_positions]
     if not negated:
         return reading
-    if any(words[j] == words[a] for a in negated for j in range(len(words)) if j not in negated):
+    if any(
+        words[j] == words[a]
+        for a in negated
+        for j in range(len(words))
+        if j not in negated_positions
+    ):
         return _Reading("negation")  # the sentence also states the negated term unnegated
-    last = max(i + len(key) - 1 for i, key in matches if i in negated)
+    last = max(i + len(key) - 1 for i, key in matches if i in negated_positions)
     reading = reading._replace(negated_end=tokens[last][2])
     if len(negated) == len(anchors):
         return reading._replace(negated=True)
@@ -599,7 +722,10 @@ def _check_not_met(
         and not condition_negative
     ):
         others = _other_designs(criterion)
-        designs = [r.keys <= others for r in readings]
+        designs = [
+            bool(r.keys & others) and (r.keys - others) <= _GENERIC_DESIGN_NOUN_KEYS
+            for r in readings
+        ]
         if any(designs):
             # Another design than the one required: stated as the record's own, it fails the
             # criterion; negated, it says nothing. A record that also names the required design

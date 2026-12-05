@@ -174,3 +174,296 @@ def test_an_edit_that_changes_what_the_quote_shows_turns_it_unclear(
     )
     assert c.quote_verified  # the quote is still in the record, but no longer excludes
     assert (c.status, c.downgraded_from, c.failed_check) == ("unclear", "not_met", check)
+
+
+# Additional realistic nicotine-replacement screening cases for the criterion-aware off-criterion
+# check: legitimate not_met readings that previously hit off_criterion (and now verify), plus
+# off-criterion and adversarial readings on the same protocol that must stay unclear.
+
+
+def _judge_nrt(
+    title: str,
+    text: str,
+    criterion_id: str,
+    quote: str,
+    *,
+    stage: str = "title_abstract",
+) -> CriterionVerdict:
+    item = ScreeningItem(
+        item_ref="gold-ext",
+        stage=stage,  # ty: ignore[invalid-argument-type]
+        title=title,
+        text=text,
+    )
+    applicable_ids = [
+        c.id for c in CRITERIA if stage in c.decidable_at and GOLD["scope"] in c.applies_to
+    ]
+    payload = {
+        cid: (
+            {"quote": quote, "rationale": "Contradicts the criterion.", "status": "not_met"}
+            if cid == criterion_id
+            else {"quote": "", "rationale": "Not reported.", "status": "unclear"}
+        )
+        for cid in applicable_ids
+    }
+    verdict = judge(
+        item, GOLD["scope"], CRITERIA, CONFIG, RecordedBackend(default=json.dumps(payload))
+    )
+    return next(c for c in verdict.criteria if c.criterion_id == criterion_id)
+
+
+EXTENDED_VERIFIED: list[tuple[str, str, str, str, str]] = [
+    # POP: inflected smoking verbs and agent nouns in English and German.
+    (
+        "POP",
+        "title_abstract",
+        "Transdermal nicotine for ulcerative colitis in never-smokers",
+        "METHODS: We enrolled 64 adults with active ulcerative colitis who never smoked.",
+        "adults with active ulcerative colitis who never smoked",
+    ),
+    (
+        "POP",
+        "title_abstract",
+        "Nicotine patch in healthy volunteers",
+        "METHODS: We enrolled 48 adults who were not smoking.",
+        "adults who were not smoking",
+    ),
+    (
+        "POP",
+        "title_abstract",
+        "Nicotine gum and cognitive performance",
+        "METHODS: Participants were adults who were not smokers.",
+        "adults who were not smokers",
+    ),
+    (
+        "POP",
+        "title_abstract",
+        "Nikotinpflaster bei Colitis ulcerosa",
+        "METHODEN: Eingeschlossen wurden Erwachsene mit Colitis, die nicht rauchten.",
+        "Erwachsene mit Colitis, die nicht rauchten",
+    ),
+    # DESIGN: unambiguous non-RCT designs not listed in DESIGN.keywords, "In this ..." framing,
+    # and direct negation of the required design.
+    (
+        "DESIGN",
+        "title_abstract",
+        "Nicotine replacement therapy prescribing in primary care",
+        "METHODS: This was a retrospective study of 1,420 adult smokers in primary care.",
+        "a retrospective study",
+    ),
+    (
+        "DESIGN",
+        "title_abstract",
+        "Experiences of nicotine patch use among adult smokers",
+        "METHODS: We conducted a qualitative study with 32 adult smokers.",
+        "a qualitative study",
+    ),
+    (
+        "DESIGN",
+        "title_abstract",
+        "Nicotine lozenge toxicity after accidental overdose",
+        "METHODS: This was a case report of an adult smoker presenting to emergency care.",
+        "a case report",
+    ),
+    (
+        "DESIGN",
+        "title_abstract",
+        "Adverse skin reactions to transdermal nicotine patches",
+        "METHODS: This was a case series of 14 adult smokers.",
+        "a case series",
+    ),
+    (
+        "DESIGN",
+        "title_abstract",
+        "Nicotine replacement therapy for smoking cessation: a meta-analysis",
+        "METHODS: We pooled data from published studies of adult smokers using nicotine patches.",
+        "a meta-analysis",
+    ),
+    (
+        "DESIGN",
+        "title_abstract",
+        "Cost-effectiveness of subsidised nicotine patches",
+        "METHODS: This was an economic evaluation of national nicotine patch subsidies.",
+        "an economic evaluation",
+    ),
+    (
+        "DESIGN",
+        "title_abstract",
+        "Open-label nicotine inhaler adherence in hospital outpatients",
+        "METHODS: This was a single-arm study of 85 adult smokers.",
+        "a single-arm study",
+    ),
+    (
+        "DESIGN",
+        "title_abstract",
+        "Over-the-counter nicotine patch use in community pharmacies",
+        "METHODS: This was a non-randomized study of 310 adult smokers.",
+        "a non-randomized study",
+    ),
+    (
+        "DESIGN",
+        "title_abstract",
+        "Nicotine replacement therapy and quit rates in community clinics",
+        "METHODS: In this prospective cohort study, we followed 1,800 adult smokers for one year.",
+        "In this prospective cohort study",
+    ),
+    (
+        "DESIGN",
+        "title_abstract",
+        "Community smoking cessation service evaluation",
+        "METHODS: This study was not a randomized controlled trial.",
+        "not a randomized controlled trial",
+    ),
+    (
+        "DESIGN",
+        "title_abstract",
+        "Community nicotine patch distribution programme",
+        "METHODS: Participants were not randomised.",
+        "Participants were not randomised",
+    ),
+    # FOLLOWUP (full_text): inflected reporting verb ("reported" vs "Reports").
+    (
+        "FOLLOWUP",
+        "full_text",
+        "Short-term nicotine gum trial in primary care",
+        "RESULTS: Smoking status was not reported.",
+        "Smoking status was not reported",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("criterion_id", "stage", "title", "text", "quote"),
+    EXTENDED_VERIFIED,
+    ids=[f"{cid}-{quote}" for cid, _, _, _, quote in EXTENDED_VERIFIED],
+)
+def test_extended_gold_correct_not_met_readings_verify(
+    criterion_id: str, stage: str, title: str, text: str, quote: str
+) -> None:
+    c = _judge_nrt(title, text, criterion_id, quote, stage=stage)
+    assert (c.status, c.downgraded_from, c.failed_check, c.quote_verified) == (
+        "not_met",
+        None,
+        None,
+        True,
+    )
+
+
+EXTENDED_UNCLEAR: list[tuple[str, str, str, str, str, str]] = [
+    # Wrong criterion's fact quoted.
+    (
+        "POP",
+        "title_abstract",
+        "Nicotine patch in community clinics: a prospective cohort study",
+        "METHODS: This was a prospective cohort study of 300 adult smokers.",
+        "a prospective cohort study",
+        "off_criterion",
+    ),
+    (
+        "DESIGN",
+        "title_abstract",
+        "Transdermal nicotine for ulcerative colitis",
+        "METHODS: We enrolled 64 adults who did not smoke tobacco.",
+        "adults who did not smoke tobacco",
+        "off_criterion",
+    ),
+    # Irrelevant background or generic modifier negation on DESIGN.
+    (
+        "DESIGN",
+        "title_abstract",
+        "Nicotine patch in hypertensive smokers",
+        "METHODS: We enrolled smokers whose blood pressure was not controlled.",
+        "was not controlled",
+        "off_criterion",
+    ),
+    (
+        "DESIGN",
+        "title_abstract",
+        "Pilot nicotine patch intervention",
+        "METHODS: This was a pilot study of 40 adult smokers.",
+        "a pilot study",
+        "off_criterion",
+    ),
+    # Value contradiction on POP without a key term (still left to humans).
+    (
+        "POP",
+        "title_abstract",
+        "Nicotine gum in young adults",
+        "METHODS: We enrolled 20 healthy young individuals.",
+        "healthy young individuals",
+        "off_criterion",
+    ),
+    # Non-RCT design in a record that also mentions randomization.
+    (
+        "DESIGN",
+        "title_abstract",
+        "Retrospective analysis of smoking cessation",
+        "METHODS: This was a retrospective study of participants randomized in an earlier trial.",
+        "a retrospective study",
+        "polarity",
+    ),
+    (
+        "DESIGN",
+        "title_abstract",
+        "Economic evaluation of smoking cessation",
+        "METHODS: This was an economic evaluation. Participants were randomly assigned to patches.",
+        "an economic evaluation",
+        "polarity",
+    ),
+    # Other design is about another study, not the record's own.
+    (
+        "DESIGN",
+        "title_abstract",
+        "Nicotine patch for smoking cessation",
+        "METHODS: Unlike an earlier retrospective study, we enrolled 200 adult smokers.",
+        "an earlier retrospective study",
+        "polarity",
+    ),
+    # Negated other design says nothing about whether the study is an RCT.
+    (
+        "DESIGN",
+        "title_abstract",
+        "Nicotine patch for smoking cessation",
+        "METHODS: This was not a retrospective study.",
+        "not a retrospective study",
+        "polarity",
+    ),
+    # Qualified or excluded negation on an inflected POP verb must still downgrade.
+    (
+        "POP",
+        "title_abstract",
+        "Nicotine patch for smoking cessation",
+        "METHODS: We enrolled adults who never smoked before age 18.",
+        "adults who never smoked before age 18",
+        "negation",
+    ),
+    (
+        "POP",
+        "title_abstract",
+        "Nicotine patch for smoking cessation",
+        "METHODS: We excluded adults who never smoked.",
+        "adults who never smoked",
+        "negation",
+    ),
+    (
+        "POP",
+        "title_abstract",
+        "Nicotine patch for smoking cessation",
+        "METHODS: We enrolled adults who never smoked and adults who smoke tobacco.",
+        "adults who never smoked",
+        "negation",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("criterion_id", "stage", "title", "text", "quote", "check"),
+    EXTENDED_UNCLEAR,
+    ids=[f"{cid}-{check}-{quote}" for cid, _, _, _, quote, check in EXTENDED_UNCLEAR],
+)
+def test_extended_gold_off_criterion_and_adversarial_readings_stay_unclear(
+    criterion_id: str, stage: str, title: str, text: str, quote: str, check: str
+) -> None:
+    c = _judge_nrt(title, text, criterion_id, quote, stage=stage)
+    assert c.quote_verified
+    assert (c.status, c.downgraded_from, c.failed_check) == ("unclear", "not_met", check)
