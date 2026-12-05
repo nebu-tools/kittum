@@ -126,7 +126,7 @@ test("records found twice become one, and a registry entry joins its study", asy
       "Registry entry",
     );
     await expect(study.getByTestId("link-reason").first()).toHaveText(
-      "LinkedSame NCT ID NCT03589989. The methods lead confirmed it.",
+      "LinkedSame NCT ID NCT03589989. Trial registry lists publication PMID 38354139. The methods lead confirmed it.",
     );
     await study.scrollIntoViewIfNeeded();
     await shot(page, "studies-linked");

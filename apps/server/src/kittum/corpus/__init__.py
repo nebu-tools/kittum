@@ -353,6 +353,16 @@ def propose_late_links(
         for p in existing
         if p.relation == "same_study"
     ]
+    pending_same_record = [
+        {report_of[o] for o in p.occurrence_ids if o in report_of}
+        for p in existing
+        if p.relation == "same_record" and p.status == "pending"
+    ]
+    pending_same_study = [
+        {study_of[o] for o in p.occurrence_ids if o in study_of}
+        for p in existing
+        if p.relation == "same_study" and p.status == "pending"
+    ]
     rejected_same_record = [
         {report_of[o] for o in p.occurrence_ids if o in report_of}
         for p in existing
@@ -371,6 +381,8 @@ def propose_late_links(
         late_ids,
         existing_same_record=existing_same_record,
         existing_same_study=existing_same_study,
+        pending_same_record=pending_same_record,
+        pending_same_study=pending_same_study,
         rejected_same_record=rejected_same_record,
         rejected_same_study=rejected_same_study,
         found_by=found_by,

@@ -417,6 +417,8 @@ def late_identifier_proposals(
     *,
     existing_same_record: list[set[Id]],
     existing_same_study: list[set[Id]],
+    pending_same_record: list[set[Id]] | None = None,
+    pending_same_study: list[set[Id]] | None = None,
     rejected_same_record: list[set[Id]] | None = None,
     rejected_same_study: list[set[Id]] | None = None,
     found_by: str,
@@ -453,8 +455,76 @@ def late_identifier_proposals(
             if val:
                 buckets[(kind, val)].append(oid)
 
+    def _make_entity_tracker(
+        pending_groups: list[set[Id]] | None,
+    ) -> tuple[dict[Id, Id], dict[Id, set[Id]]]:
+        parent: dict[Id, Id] = {}
+        members: dict[Id, set[Id]] = {}
+
+        def _find(x: Id) -> Id:
+            if x not in parent:
+                parent[x] = x
+                members[x] = {x}
+                return x
+            root = x
+            while parent[root] != root:
+                root = parent[root]
+            while parent[x] != root:
+                nxt = parent[x]
+                parent[x] = root
+                x = nxt
+            return root
+
+        for grp in pending_groups or ():
+            it = iter(grp)
+            first = next(it, None)
+            if first is None:
+                continue
+            r0 = _find(first)
+            for other in it:
+                r1 = _find(other)
+                if r0 != r1:
+                    parent[r1] = r0
+                    members[r0] |= members.pop(r1)
+        return parent, members
+
+    def _find_ent(parent: dict[Id, Id], members: dict[Id, set[Id]], x: Id) -> Id:
+        if x not in parent:
+            parent[x] = x
+            members[x] = {x}
+            return x
+        root = x
+        while parent[root] != root:
+            root = parent[root]
+        while parent[x] != root:
+            nxt = parent[x]
+            parent[x] = root
+            x = nxt
+        return root
+
+    def _can_merge_ent(
+        parent: dict[Id, Id],
+        members: dict[Id, set[Id]],
+        x: Id,
+        y: Id,
+        rejected: list[set[Id]],
+    ) -> bool:
+        rx = _find_ent(parent, members, x)
+        ry = _find_ent(parent, members, y)
+        if rx == ry:
+            return True
+        merged = members[rx] | members[ry]
+        return not any(rej <= merged for rej in rejected)
+
+    def _merge_ent(parent: dict[Id, Id], members: dict[Id, set[Id]], x: Id, y: Id) -> None:
+        rx = _find_ent(parent, members, x)
+        ry = _find_ent(parent, members, y)
+        if rx != ry:
+            parent[ry] = rx
+            members[rx] |= members.pop(ry)
+
     dset = _DisjointSet()
-    comp_reports: dict[Id, set[Id]] = {}
+    rep_parent, rep_members = _make_entity_tracker(pending_same_record)
     evidence_map: dict[Id, list[str]] = defaultdict(list)
     touched: set[Id] = set()
     rejected_rec = [r for r in (rejected_same_record or ()) if len(r) >= 2]
@@ -468,25 +538,18 @@ def late_identifier_proposals(
             continue
         for oid in oids:
             dset.add(effective[oid])
-            root = dset.find(oid)
-            comp_reports.setdefault(root, {report_of[oid]})
         for i in range(len(oids)):
             for j in range(i + 1, len(oids)):
                 a, b = oids[i], oids[j]
-                root_a, root_b = dset.find(a), dset.find(b)
-                if root_a == root_b:
+                if dset.find(a) == dset.find(b):
                     continue
-                merged_reports = comp_reports[root_a] | comp_reports[root_b]
-                if any(rej <= merged_reports for rej in rejected_rec):
+                if not _can_merge_ent(
+                    rep_parent, rep_members, report_of[a], report_of[b], rejected_rec
+                ):
                     continue
                 is_match, ev = check_same_record(effective[a], effective[b])
                 if is_match and ev and dset.union(a, b):
-                    new_root = dset.find(a)
-                    comp_reports[new_root] = merged_reports
-                    if root_a != new_root:
-                        comp_reports.pop(root_a, None)
-                    if root_b != new_root:
-                        comp_reports.pop(root_b, None)
+                    _merge_ent(rep_parent, rep_members, report_of[a], report_of[b])
                     annotated = f"{ev} (from {found_by})"
                     evidence_map[a].append(annotated)
                     evidence_map[b].append(annotated)
@@ -525,28 +588,37 @@ def late_identifier_proposals(
         if norm_pmid := normalize_pmid(rec.pmid):
             by_pmid[norm_pmid].append(oid)
 
+    st_parent, st_members = _make_entity_tracker(pending_same_study)
     shared_study: dict[tuple[Id, ...], list[str]] = defaultdict(list)
     for reg_oid, rec in sorted(effective.items()):
         for pub_pmid in rec.publication_pmids:
             norm_pub = normalize_pmid(pub_pmid)
             if not norm_pub or norm_pub not in by_pmid:
                 continue
-            matched = [
-                o
-                for o in by_pmid[norm_pub]
-                if o != reg_oid
-                and not any(rej <= {study_of[reg_oid], study_of[o]} for rej in rejected_st)
-            ]
-            if not matched:
+            candidates = sorted(o for o in by_pmid[norm_pub] if o != reg_oid)
+            if not candidates:
                 continue
-            if reg_oid not in late_ids and not any(o in late_ids for o in matched):
+            if reg_oid not in late_ids and not any(o in late_ids for o in candidates):
                 continue
-            oids = tuple(sorted({reg_oid, *matched}))
+            # Enforce rejection constraints transitively across existing pending and emitted links.
+            trial_parent = dict(st_parent)
+            trial_members = {k: set(v) for k, v in st_members.items()}
+            accepted: list[Id] = []
+            for o in candidates:
+                if _can_merge_ent(
+                    trial_parent, trial_members, study_of[reg_oid], study_of[o], rejected_st
+                ):
+                    _merge_ent(trial_parent, trial_members, study_of[reg_oid], study_of[o])
+                    accepted.append(o)
+            if not accepted:
+                continue
+            oids = tuple(sorted({reg_oid, *accepted}))
             studies = {study_of[o] for o in oids}
             if len(studies) < 2 or any(studies <= k for k in existing_same_study):
                 continue
             if any(rej <= studies for rej in rejected_st):
                 continue
+            st_parent, st_members = trial_parent, trial_members
             ev = f"Trial registry lists publication PMID {norm_pub} (from {found_by})"
             if ev not in shared_study[oids]:
                 shared_study[oids].append(ev)

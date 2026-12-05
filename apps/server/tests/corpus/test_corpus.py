@@ -1386,3 +1386,77 @@ def test_late_identifiers_never_override_rejected_links(pg: Tx):
         for r in rep.records
     }
     assert report_for[by_provider["a"]] != report_for[by_provider["b"]]
+
+
+@pytest.mark.postgres
+def test_late_study_links_do_not_transitively_reunite_rejected_studies(pg: Tx):
+    proj_id, actor_id = create_test_project_and_actor(pg)
+    ledger = InMemoryLedger()
+    artifacts = MemoryStore()
+
+    reg_a = SourceRecord(
+        occurrence_id=new_id(),
+        source="ctgov",
+        provider_record_id="NCT00000001",
+        ordinal=1,
+        title="Trial A",
+        registry_ids=("NCT00000001", "NCT99999999"),
+        publication_pmids=("55555555",),
+        raw_hash=DUMMY_HASH,
+    )
+    reg_b = SourceRecord(
+        occurrence_id=new_id(),
+        source="ctgov",
+        provider_record_id="NCT00000002",
+        ordinal=2,
+        title="Trial B",
+        registry_ids=("NCT00000002", "NCT99999999"),
+        publication_pmids=("55555555",),
+        raw_hash=DUMMY_HASH,
+    )
+    paper_c = make_record(
+        provider_record_id="paper-c",
+        ordinal=3,
+        title="Published article without initial PMID",
+        year=2024,
+    )
+    execution = run(
+        pg,
+        proj_id,
+        SearchPlan(topic_id="t1", source="ctgov", platform="ClinicalTrials.gov", strategy="q"),
+        FakeSource(artifacts, records=[reg_a, reg_b, paper_c]),
+        artifacts=artifacts,
+        ledger=ledger,
+        actor_id=actor_id,
+    )
+    corpus = ingest(pg, proj_id, [execution], actor_id=actor_id, ledger=ledger)
+    by_provider = {r.provider_record_id: r.occurrence_id for r in execution.records}
+    initial_prop = next(p for p in list_proposals(pg, proj_id) if p.relation == "same_study")
+    assert set(initial_prop.occurrence_ids) == {
+        by_provider["NCT00000001"],
+        by_provider["NCT00000002"],
+    }
+
+    # Lead rejects the A-B study link.
+    pg.execute("update proposal set status = 'rejected' where id = %s", (initial_prop.id,))
+
+    # Late enrichment assigns PMID 55555555 to paper_c. At most one of A-C or B-C may be
+    # proposed, so confirming all late proposals cannot transitively reunite A and B.
+    late = propose_late_links(
+        pg,
+        proj_id,
+        {by_provider["paper-c"]: {"doi": None, "pmid": "55555555", "pmcid": None}},
+        found_by="enrichment",
+        actor_id=actor_id,
+        ledger=ledger,
+    )
+    assert len(late) == 1
+    rev = corpus.identity_revision_id
+    for prop in late:
+        rev = confirm(pg, proj_id, rev, prop.id, actor_id, ledger=ledger).id
+    from kittum.corpus import reports as list_reports
+
+    study_for = {
+        r.occurrence_id: rep.study_id for rep in list_reports(pg, proj_id, rev) for r in rep.records
+    }
+    assert study_for[by_provider["NCT00000001"]] != study_for[by_provider["NCT00000002"]]
