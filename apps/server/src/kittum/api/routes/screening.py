@@ -55,6 +55,7 @@ from kittum.screening import (
     ScopeStatus,
     Screening,
     ScreeningTable,
+    SendToAdjudicationResult,
     Sentinel,
     StageInfo,
     StaleRevision,
@@ -159,6 +160,17 @@ class BulkDecideRequest(Record):
     """The table's filter when the rows were selected, in words, for the ledger."""
     timing: DecisionTiming
     """When the selection started (`shown_at`) and when it was decided."""
+
+
+class SendToAdjudicationRequest(Record):
+    command_id: Id
+    """Chosen by the client; a retry with the same ID returns the first result."""
+    actor_id: Id
+    """The methods lead sending the records to adjudication."""
+    item_refs: tuple[str, ...] = Field(min_length=1, max_length=500)
+    """Record references (corpus report IDs) to send to adjudication."""
+    reason: str | None = Field(default=None, max_length=2000)
+    """Optional note explaining why the lead referred these records."""
 
 
 class SentinelFile(Record):
@@ -515,6 +527,25 @@ def bulk_decide(
             reason_criterion_id=body.reason_criterion_id,
             filter_description=body.filter,
             timing=body.timing,
+        )
+
+
+@router.post("/stages/{stage_id}/send-to-adjudication", operation_id="sendToAdjudication")
+def send_to_adjudication_route(
+    project_id: Id, stage_id: Id, body: SendToAdjudicationRequest, ctx: Context
+) -> SendToAdjudicationResult:
+    """Send one or more records of a stage to adjudication. Methods lead only (403 otherwise);
+    refused in mode S (422)."""
+    with _errors(), ctx.db.transaction() as tx:
+        require_lead(tx, project_id, body.actor_id)
+        return _screening(ctx).send_to_adjudication(
+            tx,
+            command_id=body.command_id,
+            project_id=project_id,
+            actor_id=body.actor_id,
+            stage_id=stage_id,
+            item_refs=body.item_refs,
+            reason=body.reason,
         )
 
 

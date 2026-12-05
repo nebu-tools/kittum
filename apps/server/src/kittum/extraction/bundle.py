@@ -42,18 +42,27 @@ class ExtractionExporter:
             (project_id, cutoff_seq),
         ).fetchall()
         proposals = tx.execute(
-            "select p.id, p.field_id, p.run_id, p.path, p.value, p.unit, p.status, p.message,"
-            " p.quote, p.anchor_ids, p.validators, p.recorded_seq"
+            "select p.id, p.field_id, p.run_id, p.path, p.value, p.unit, p.adjustment, p.interval,"
+            " p.status, p.message, p.quote, p.anchor_ids, p.validators, p.recorded_seq"
             " from extraction_proposal p join extraction_field f on f.id = p.field_id"
             " where f.project_id = %s and p.recorded_seq <= %s order by p.field_id, p.path",
             (project_id, cutoff_seq),
         ).fetchall()
         acceptances = tx.execute(
-            "select id, field_id, run_id, key_hash, path, edited, grouped, value, unit, anchor_id,"
-            " reviewer_id, source_viewed_ms, recheck, accepted_at, event_seq"
-            " from extraction_acceptance where project_id = %s and event_seq <= %s"
+            "select id, field_id, run_id, key_hash, path, edited, grouped, value, unit,"
+            " adjustment, interval, reason, anchor_id, reviewer_id, source_viewed_ms, recheck,"
+            " accepted_at, event_seq,"
+            " (superseded_seq is null or superseded_seq > %(cut)s)"
+            "  and (reopened_seq is null or reopened_seq > %(cut)s) as active,"
+            " case when superseded_seq <= %(cut)s then superseded_at end as superseded_at,"
+            " case when superseded_seq <= %(cut)s then superseded_seq end as superseded_seq,"
+            " case when reopened_seq <= %(cut)s then reopened_at end as reopened_at,"
+            " case when reopened_seq <= %(cut)s then reopened_by end as reopened_by,"
+            " case when reopened_seq <= %(cut)s then reopened_seq end as reopened_seq,"
+            " case when reopened_seq <= %(cut)s then reopen_reason end as reopen_reason"
+            " from extraction_acceptance where project_id = %(project)s and event_seq <= %(cut)s"
             " order by event_seq",
-            (project_id, cutoff_seq),
+            {"project": project_id, "cut": cutoff_seq},
         ).fetchall()
         anchor_ids = sorted(
             {a for p in proposals for a in p["anchor_ids"]} | {a["anchor_id"] for a in acceptances}

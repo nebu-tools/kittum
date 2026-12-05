@@ -25,6 +25,7 @@ type ConflictKind = Literal[
     "human_disagreement",  # the screeners disagree on inclusion
     "exclusion_reason",  # at full text, both exclude on different criteria
     "audit_disagreement",  # the auditor's screen disagrees with the screeners
+    "lead_referred",  # the methods lead sent the record to adjudication
 ]
 """Why a record goes to adjudication. Only human decisions disagree here: an AI-only disagreement
 becomes a blind extra screen in the audit stream instead (`RescreenReason`)."""
@@ -393,6 +394,15 @@ class WithdrawResult(Record):
     recorded_at: datetime
 
 
+class ResetResult(Record):
+    """Full-text screening state reset after the lead replaced a wrong PDF."""
+
+    stages_affected: int
+    decisions_voided: int
+    conflicts_withdrawn: int
+    recorded_at: datetime
+
+
 class RecordPrompt(Record):
     """The prompt the AI judge reads one record with under the stage's protocol version: the
     instructions the topic sets, and the messages and schema exactly as `kittum.judge` renders
@@ -485,6 +495,14 @@ class AdjudicationResult(Record):
     reason_criterion_id: str | None
     recorded_at: datetime
     ai: AiColumn
+
+
+class SendToAdjudicationResult(Record):
+    """How many records were sent to adjudication, and how many already had an open conflict."""
+
+    sent: int
+    already_open: int
+    recorded_at: datetime
 
 
 # Status

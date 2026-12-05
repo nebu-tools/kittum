@@ -44,12 +44,16 @@ interface FieldState {
   readonly edited: TextSelection | null;
   /** The acceptance as the server recorded it: who, when, from which path, how long they looked. */
   readonly acceptance: Acceptance | null;
+  /** Every acceptance recorded on this field, including superseded and reopened ones. */
+  readonly history: ReadonlyArray<Acceptance>;
 }
 
 /** An edit in progress: the selection and the value the reviewer confirms from it. */
 interface Editing {
   readonly selection: TextSelection;
   readonly value: string;
+  readonly reason: string;
+  readonly correcting: boolean;
 }
 
 const agreement = (field: ReviewField) =>
@@ -83,12 +87,17 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
           value: f.acceptance?.edited ? f.acceptance.value : null,
           edited: null,
           acceptance: f.acceptance,
+          history: f.acceptance_history ?? (f.acceptance ? [f.acceptance] : []),
         },
       ]),
     ),
   );
   const [selection, setSelection] = useState<TextSelection | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
+  const [reopening, setReopening] = useState<{
+    readonly fieldId: string;
+    readonly reason: string;
+  } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [breakAt, setBreakAt] = useState<number | null>(null);
@@ -252,8 +261,13 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
     const s = fields[f.id];
     const p = proposal(f, s);
     if (!p) return;
-    if (s?.accepted) {
+    const fEditing = isCurrent ? editing : null;
+    if (s?.accepted && !fEditing?.correcting) {
       setNotice("This value is accepted already.");
+      return;
+    }
+    if (fEditing?.correcting && !fEditing.reason.trim()) {
+      setNotice("Enter a reason for correcting this accepted value.");
       return;
     }
     const focus = () => {
@@ -263,7 +277,6 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
       }
     };
     const fStatus = agreement(f);
-    const fEditing = isCurrent ? editing : null;
     if (fStatus === "differ" && !s?.picked && !fEditing) {
       focus();
       setNotice("The paths disagree. Pick one with 1 or 2 after checking both sources.");
@@ -312,25 +325,42 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
                 end: fEditing.selection.end,
                 quote: fEditing.selection.quote,
                 boxes: fEditing.selection.boxes,
+                ...(fEditing.reason.trim() ? { reason: fEditing.reason.trim() } : {}),
               }
             : null,
           sourceViewedMs: Math.round(ms),
           override,
         }),
       );
-      setFields((all) => ({
-        ...all,
-        [f.id]: {
-          ...all[f.id]!,
-          accepted: acceptance.path,
-          value: acceptance.edited ? acceptance.value : null,
-          edited: fEditing?.selection ?? null,
-          acceptance,
-        },
-      }));
+      setFields((all) => {
+        const prev = all[f.id]!;
+        const priorHistory = prev.history.map((h) =>
+          h.active
+            ? {
+                ...h,
+                active: false,
+                superseded_at: acceptance.accepted_at,
+                superseded_seq: acceptance.event_seq,
+              }
+            : h,
+        );
+        return {
+          ...all,
+          [f.id]: {
+            ...prev,
+            accepted: acceptance.path,
+            value: acceptance.edited ? acceptance.value : null,
+            edited: fEditing?.selection ?? null,
+            acceptance,
+            history: [...priorHistory, acceptance],
+          },
+        };
+      });
       setEditing(null);
-      setNotice(null);
-      if (isCurrent) move(1);
+      setNotice(
+        fEditing?.correcting ? "Value corrected. The previous acceptance stays in history." : null,
+      );
+      if (isCurrent && !fEditing?.correcting) move(1);
     } catch (e) {
       setNotice(
         e instanceof WorkbenchError ? e.message : "Kittum did not accept the value. Try again.",
@@ -433,8 +463,15 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
       );
       setFields((all) => {
         const next = { ...all };
-        for (const a of accepted)
-          next[a.field_id] = { ...next[a.field_id]!, accepted: a.path, acceptance: a };
+        for (const a of accepted) {
+          const prev = next[a.field_id]!;
+          next[a.field_id] = {
+            ...prev,
+            accepted: a.path,
+            acceptance: a,
+            history: [...prev.history, a],
+          };
+        }
         return next;
       });
       setNotice(
@@ -456,15 +493,69 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
   };
   const startEdit = () => {
     if (state?.accepted) {
-      setNotice("This value is accepted already.");
+      startCorrect();
       return;
     }
     if (!selection) {
       setNotice("Select the value on the page first. An edit needs a source span.");
       return;
     }
-    setEditing({ selection, value: firstNumber(selection.quote) });
+    setEditing({ selection, value: firstNumber(selection.quote), reason: "", correcting: false });
     setNotice(`Edited to “${firstNumber(selection.quote)}”. Press Enter to accept.`);
+  };
+  const startCorrect = () => {
+    if (!selection) {
+      setNotice("Select the new value on the page first, then click Correct.");
+      return;
+    }
+    setReopening(null);
+    setEditing({ selection, value: firstNumber(selection.quote), reason: "", correcting: true });
+    setNotice("Enter a reason and confirm to correct this accepted value.");
+  };
+  const reopenField = async () => {
+    if (!field || !reopening || reopening.fieldId !== field.id || busy) return;
+    const reason = reopening.reason.trim();
+    if (!reason) {
+      setNotice("Enter a reason for reopening this value.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const reopened = await run(
+        workbench.reopenExtractionField({
+          projectId: project.id,
+          as: me.actor_id,
+          fieldId: field.id,
+          reason,
+        }),
+      );
+      setFields((all) => {
+        const prev = all[field.id]!;
+        const updated = prev.history.some((h) => h.id === reopened.id)
+          ? prev.history.map((h) => (h.id === reopened.id ? reopened : h))
+          : [...prev.history.map((h) => (h.active ? { ...h, active: false } : h)), reopened];
+        return {
+          ...all,
+          [field.id]: {
+            ...prev,
+            accepted: null,
+            value: null,
+            edited: null,
+            acceptance: null,
+            history: updated,
+          },
+        };
+      });
+      setReopening(null);
+      setEditing(null);
+      setNotice("Value reopened. The previous acceptance stays in history.");
+    } catch (e) {
+      setNotice(
+        e instanceof WorkbenchError ? e.message : "Kittum could not reopen the value. Try again.",
+      );
+    } finally {
+      setBusy(false);
+    }
   };
   // The batch names its fields before it applies: a first a (or the button) lists them, a second
   // accepts them.
@@ -758,6 +849,7 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
                           anchors,
                           valueOf: valueNow,
                           text: review.layer.text,
+                          acceptance: s ? s.acceptance : f.acceptance,
                           acceptanceAnchor: s?.acceptance?.anchor_id,
                           extraQuotes: s?.edited ? [s.edited.quote] : [],
                         })}
@@ -780,6 +872,7 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
                           field={f}
                           fields={review.fields}
                           acceptance={s?.acceptance ?? null}
+                          acceptanceHistory={s?.history ?? f.acceptance_history ?? []}
                           accepted={s?.accepted ?? null}
                           ownValue={s?.acceptance ? null : (s?.value ?? null)}
                           edited={
@@ -794,7 +887,85 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
                           text={review.layer.text}
                           onPick={status === "differ" && !s?.accepted ? pick : null}
                           actions={
-                            s?.accepted ? null : (
+                            s?.accepted ? (
+                              reopening?.fieldId === f.id ? (
+                                <div className="flex w-full flex-wrap items-center gap-2">
+                                  <input
+                                    autoFocus
+                                    aria-label="Reason for reopening"
+                                    placeholder="Reason for reopening (required)"
+                                    value={reopening.reason}
+                                    onChange={(e) =>
+                                      setReopening({
+                                        fieldId: f.id,
+                                        reason: e.currentTarget.value,
+                                      })
+                                    }
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") {
+                                        e.preventDefault();
+                                        void reopenField();
+                                      } else if (e.key === "Escape") {
+                                        setReopening(null);
+                                      }
+                                    }}
+                                    className="min-w-[220px] flex-1 rounded-[3px] border border-rule-strong bg-sheet px-2 py-1 text-sm outline-none focus:border-petrol"
+                                  />
+                                  <Button
+                                    kind="danger"
+                                    size="sm"
+                                    disabled={busy || !reopening.reason.trim()}
+                                    onClick={() => void reopenField()}
+                                    data-testid="confirm-reopen"
+                                  >
+                                    Confirm reopen
+                                  </Button>
+                                  <Button kind="quiet" size="sm" onClick={() => setReopening(null)}>
+                                    Cancel
+                                  </Button>
+                                </div>
+                              ) : (
+                                <>
+                                  {editing?.correcting ? (
+                                    <Button
+                                      kind="primary"
+                                      size="sm"
+                                      disabled={busy || !editing.reason.trim()}
+                                      onClick={() => void accept()}
+                                      data-testid="save-correction"
+                                    >
+                                      Save correction
+                                    </Button>
+                                  ) : (
+                                    <Button
+                                      size="sm"
+                                      disabled={!selection || busy}
+                                      title={
+                                        selection
+                                          ? undefined
+                                          : "Select the new value on the page first, then click Correct."
+                                      }
+                                      onClick={startCorrect}
+                                      data-testid="correct-accepted"
+                                    >
+                                      Correct
+                                    </Button>
+                                  )}
+                                  <Button
+                                    kind="secondary"
+                                    size="sm"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      setEditing(null);
+                                      setReopening({ fieldId: f.id, reason: "" });
+                                    }}
+                                    data-testid="reopen-accepted"
+                                  >
+                                    Reopen
+                                  </Button>
+                                </>
+                              )
+                            ) : (
                               <>
                                 <Button
                                   kind="primary"
@@ -848,28 +1019,55 @@ export function ExtractionScreen({ review }: { review: ExtractionReview }) {
         {/* Notices only: every action has its button, the keys are in the Keys sheet. */}
         <footer className="px-6 py-2 text-sm">
           {editing ? (
-            <label className="mb-2 flex items-center gap-3">
-              <span className="text-sm font-semibold text-ink-2">Value from your selection</span>
-              <input
-                autoFocus
-                aria-label="Edited value"
-                value={editing.value}
-                onChange={(e) => setEditing({ ...editing, value: e.currentTarget.value })}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    void accept();
-                  } else if (e.key === "Escape") {
-                    setEditing(null);
-                    setNotice("Edit dropped.");
+            <div className="mb-2 flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-2">
+                <span className="text-sm font-semibold text-ink-2">
+                  {editing.correcting ? "Corrected value" : "Value from your selection"}
+                </span>
+                <input
+                  autoFocus
+                  aria-label="Edited value"
+                  value={editing.value}
+                  onChange={(e) => setEditing({ ...editing, value: e.currentTarget.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void accept();
+                    } else if (e.key === "Escape") {
+                      setEditing(null);
+                      setNotice("Edit dropped.");
+                    }
+                  }}
+                  className="w-32 rounded-[3px] border border-petrol bg-sheet px-2 py-0.5 text-sm outline-none"
+                />
+              </label>
+              <label className="flex min-w-[200px] flex-1 items-center gap-2">
+                <span className="text-sm font-semibold text-ink-2">Reason</span>
+                <input
+                  aria-label="Edit reason"
+                  placeholder={
+                    editing.correcting
+                      ? "Why is this value being corrected? (required)"
+                      : "Optional note on this edit"
                   }
-                }}
-                className="w-32 rounded-[3px] border border-petrol bg-sheet px-2 py-0.5 text-sm outline-none"
-              />
+                  value={editing.reason}
+                  onChange={(e) => setEditing({ ...editing, reason: e.currentTarget.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void accept();
+                    } else if (e.key === "Escape") {
+                      setEditing(null);
+                      setNotice("Edit dropped.");
+                    }
+                  }}
+                  className="min-w-0 flex-1 rounded-[3px] border border-rule-strong bg-sheet px-2 py-0.5 text-sm outline-none focus:border-petrol"
+                />
+              </label>
               <span className="min-w-0 truncate text-sm text-ink-2" title={editing.selection.quote}>
                 from “{editing.selection.quote.trim()}”
               </span>
-            </label>
+            </div>
           ) : null}
           <p
             className="min-h-5 text-sm text-ink"

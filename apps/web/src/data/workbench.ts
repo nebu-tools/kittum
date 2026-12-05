@@ -9,6 +9,7 @@ import type {
   Acceptance,
   AdjudicationItem,
   AdjudicationResult,
+  Adjustment,
   Anchor,
   Answer,
   AppraisableReport,
@@ -74,6 +75,7 @@ import type {
   RecordPrompt,
   RecordTrace,
   RenderedReport,
+  ReplacedFullText,
   ReportInfo,
   RetrievalItem,
   RetrievalStatus,
@@ -88,12 +90,14 @@ import type {
   SealOutcome,
   SearchExecution,
   SearchPlan,
+  SendToAdjudicationResult,
   Sentinel,
   Stage,
   StageInfo,
   StoredProtocol,
   UploadResult,
   ValidationReport,
+  ValueInterval,
 } from "./schema.ts";
 
 export class WorkbenchError extends Data.TaggedError("WorkbenchError")<{
@@ -110,6 +114,9 @@ interface AcceptedEdit {
   readonly end: number;
   readonly quote: string;
   readonly boxes: ReadonlyArray<Box>;
+  readonly reason?: string | null;
+  readonly adjustment?: Adjustment | null;
+  readonly interval?: ValueInterval | null;
 }
 
 /** Who asks, in which project. */
@@ -257,6 +264,16 @@ export interface Workbench {
       readonly licence: string | null;
     },
   ) => Call<FullText>;
+  /** Replaces a report's PDF with a new one (methods lead only), voiding full-text decisions on
+   * the old PDF and returning the report to reviewers' queues. */
+  readonly replaceFullText: (
+    request: Caller & {
+      readonly itemRef: string;
+      readonly pdf: Uint8Array;
+      readonly reason: string;
+      readonly licence: string | null;
+    },
+  ) => Call<ReplacedFullText>;
   /** A report with a known outcome, which full-text stages seed into every queue. */
   readonly attachSentinelFullText: (
     request: Caller & {
@@ -419,6 +436,14 @@ export interface Workbench {
       readonly timing: DecisionTiming;
     },
   ) => Call<AdjudicationResult>;
+  /** Sends one or more records of a stage to adjudication (methods lead only). */
+  readonly sendToAdjudication: (
+    request: Caller & {
+      readonly stageId: string;
+      readonly itemRefs: ReadonlyArray<string>;
+      readonly reason?: string | null;
+    },
+  ) => Call<SendToAdjudicationResult>;
 
   readonly progress: (caller: Caller) => Call<Progress>;
   /** The methods lead opens a scope at a stage; the AI judge starts reading at once. */
@@ -594,6 +619,15 @@ export interface Workbench {
       readonly sourceViewedMs: number;
       /** The reviewer checked the source although a validator failed on the value. */
       readonly override: boolean;
+      readonly adjustment?: Adjustment | null;
+      readonly interval?: ValueInterval | null;
+    },
+  ) => Call<Acceptance>;
+  /** Reopens an accepted extraction field with a reason, keeping the prior acceptance in history. */
+  readonly reopenExtractionField: (
+    request: Caller & {
+      readonly fieldId: string;
+      readonly reason: string;
     },
   ) => Call<Acceptance>;
   /** Agreeing, validated standard fields together, after the list was on screen. */

@@ -43,6 +43,7 @@ from kittum.appraisal.store import (
     OVERALL,
     OVERRIDDEN,
     STARTED,
+    VOIDED,
     Appraisal,
     AppraisalError,
     DomainView,
@@ -59,6 +60,7 @@ from kittum.appraisal.store import (
     register,
     registered,
     start,
+    void_for_document,
 )
 
 type CoreInstrument = Literal["rob2"]
@@ -82,6 +84,7 @@ __all__ = [
     "OVERRIDDEN",
     "ROB2",
     "STARTED",
+    "VOIDED",
     "Answer",
     "Applies",
     "Appraisal",
@@ -108,4 +111,5 @@ __all__ = [
     "override",
     "propose",
     "start",
+    "void_for_document",
 ]

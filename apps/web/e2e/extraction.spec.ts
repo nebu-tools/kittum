@@ -418,7 +418,9 @@ test("a reviewer accepts and corrects values Janus read from a trial the screene
     const download = lead.waitForEvent("download");
     await extractedFile("CSV").click();
     const csv = readFileSync((await (await download).path()) ?? "", "utf8").split("\n");
-    expect(csv[0]).toMatch(/^study,report,field,value,unit,quantity,endpoint,timepoint,arm,/);
+    expect(csv[0]).toMatch(
+      /^study,report,field,value,unit,adjustment,interval_kind,interval_level,interval_lower,interval_upper,quantity,endpoint,timepoint,arm,/,
+    );
     expect(csv.filter((line) => line.includes(",manual_edit,"))).toHaveLength(1);
     await lead.context().close();
   });

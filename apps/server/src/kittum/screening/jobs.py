@@ -90,6 +90,7 @@ def judge_handler(
                 stage_id=stage_id,
                 verdicts=verdicts,
                 protocol_hash=info.protocol_hash,
+                text_generations=work.text_generations,
             )
 
         return JobOutput(publish=publish)

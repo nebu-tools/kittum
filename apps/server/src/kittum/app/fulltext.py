@@ -13,13 +13,17 @@ the record has no full text again. That is not an exclusion.
 """
 
 import re
+import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from kittum.app.lifecycle import LifecycleError, full_text
-from kittum.core import Id, Record, Span, new_id
-from kittum.documents import Anchor, make_anchor
+from kittum.app.lifecycle import FullText, LifecycleError, full_text
+from kittum.appraisal import void_for_document as void_appraisals_for_document
+from kittum.core import Id, Record, Span, new_id, sha256_hex
+from kittum.documents import Anchor, PyMuPDFParser, derive, ingest, make_anchor
+from kittum.extraction import invalidate_document_acceptances
 from kittum.ledger import EventDraft
+from kittum.runs import CommandIdReused, PostgresReceipts, Receipt
 
 if TYPE_CHECKING:
     from kittum.app.context import AppContext
@@ -29,6 +33,7 @@ if TYPE_CHECKING:
     from kittum.screening import AiColumn, QuoteSpan, Reveal
 
 FULL_TEXT_DETACHED = "project.full_text_detached"
+FULL_TEXT_REPLACED = "project.full_text_replaced"
 
 MAX_MENTIONS = 40
 """Per criterion; a term on every page helps nobody."""
@@ -127,6 +132,17 @@ class ConflictFullText(Record):
 
 
 class WrongDocument(Record):
+    recorded_at: datetime
+
+
+class ReplacedFullText(Record):
+    """Result of the methods lead replacing a report's PDF with a new one."""
+
+    full_text: FullText
+    previous_document_id: Id
+    stages_affected: int
+    decisions_voided: int
+    conflicts_withdrawn: int
     recorded_at: datetime
 
 
@@ -265,16 +281,201 @@ def mark_wrong_document(
     return WrongDocument(recorded_at=event.recorded_at)
 
 
+def replace_full_text(
+    tx: Tx,
+    ctx: AppContext,
+    project_id: Id,
+    item_ref: str,
+    pdf: bytes,
+    *,
+    command_id: Id,
+    actor_id: Id,
+    reason: str,
+    licence: str | None = None,
+) -> ReplacedFullText:
+    """Replace a report's full-text PDF with a new one (methods lead action).
+
+    Records a `project.full_text_replaced` ledger event naming the old and new documents, actor,
+    and reason; replaces the report's active `full_text` row; and voids all decisions made on the
+    old PDF in every affected full-text stage so the report returns to reviewers' queues while
+    keeping historical cutoffs and PRISMA counts consistent.
+    """
+    clean_reason = reason.strip()
+    if not clean_reason:
+        raise LifecycleError("Replacing a PDF requires a reason.")
+    pdf_hash = sha256_hex(pdf)
+    screening = ctx.screening()
+    ledger = ctx.require_ledger()
+    receipts = ctx.receipts or PostgresReceipts()
+    screening.lock_project(tx, project_id)
+    stored = receipts.find(tx, command_id)
+    done = tx.execute(
+        "select * from full_text_replacement where command_id = %s",
+        (command_id,),
+    ).fetchone()
+    if stored is not None or done is not None:
+        if (
+            stored is None
+            or done is None
+            or stored.project_id != project_id
+            or stored.type != FULL_TEXT_REPLACED
+        ):
+            used_for = stored.type if stored is not None else FULL_TEXT_REPLACED
+            raise CommandIdReused(f"command {command_id} was already used for {used_for}")
+        if (
+            done["project_id"] != project_id
+            or done["item_ref"] != item_ref
+            or done["artifact_hash"].strip() != pdf_hash
+            or done["reason"] != clean_reason
+            or done["requested_licence"] != licence
+        ):
+            raise CommandIdReused(
+                f"command {command_id} was already used with a different replacement payload"
+            )
+        return ReplacedFullText(
+            full_text=FullText(
+                item_ref=done["item_ref"],
+                document_id=done["document_id"],
+                layer_id=done["layer_id"],
+                page_count=done["page_count"],
+                licence=done["licence"],
+            ),
+            previous_document_id=done["previous_document_id"],
+            stages_affected=done["stages_affected"],
+            decisions_voided=done["decisions_voided"],
+            conflicts_withdrawn=done["conflicts_withdrawn"],
+            recorded_at=done["recorded_at"],
+        )
+    old = full_text(tx, project_id, item_ref)
+    if old is None:
+        raise LifecycleError(f"record {item_ref} has no full text to replace")
+    document = ingest(tx, ctx.artifacts, pdf)
+    layer = derive(tx, document, PyMuPDFParser(), artifacts=ctx.artifacts)
+    effective_licence = licence if licence is not None else old.licence
+    event = ledger.append(
+        tx,
+        EventDraft(
+            project_id=project_id,
+            type=FULL_TEXT_REPLACED,
+            schema_version=1,
+            actor_id=actor_id,
+            payload={
+                "item_ref": item_ref,
+                "old_document_id": str(old.document_id),
+                "old_layer_id": str(old.layer_id),
+                "document_id": str(document.id),
+                "layer_id": str(layer.id),
+                "artifact_hash": document.artifact_hash,
+                "licence": effective_licence,
+                "reason": clean_reason,
+            },
+        ),
+    )
+    tx.execute(
+        "update full_text set document_id = %s, layer_id = %s, licence = %s, event_id = %s"
+        " where project_id = %s and item_ref = %s",
+        (document.id, layer.id, effective_licence, event.event_id, project_id, item_ref),
+    )
+    invalidate_document_acceptances(
+        tx,
+        ledger,
+        project_id=project_id,
+        report_id_ref=item_ref,
+        document_id=old.document_id,
+        actor_id=actor_id,
+        reason=clean_reason,
+        clock=ctx.clock,
+    )
+    void_appraisals_for_document(
+        tx,
+        ledger,
+        project_id=project_id,
+        report_id_ref=item_ref,
+        document_id=old.document_id,
+        actor_id=actor_id,
+        reason=clean_reason,
+    )
+    reset = screening.reset_full_text_item(
+        tx,
+        command_id=uuid.uuid5(command_id, "screening.reset_full_text_item"),
+        project_id=project_id,
+        actor_id=actor_id,
+        item_ref=item_ref,
+        text=layer.text,
+        reason=clean_reason,
+    )
+    last_row = tx.execute(
+        "select max(seq) as seq from audit_event where project_id = %s",
+        (project_id,),
+    ).fetchone()
+    last_seq = int(last_row["seq"]) if last_row and last_row["seq"] is not None else event.seq
+    receipts.save(
+        tx,
+        Receipt(
+            command_id=command_id,
+            project_id=project_id,
+            type=FULL_TEXT_REPLACED,
+            accepted_at=event.recorded_at,
+            event_seqs=tuple(range(event.seq, last_seq + 1)),
+        ),
+    )
+    tx.execute(
+        "insert into full_text_replacement (id, project_id, item_ref, previous_document_id,"
+        " document_id, layer_id, page_count, artifact_hash, licence, requested_licence, reason,"
+        " stages_affected, decisions_voided, conflicts_withdrawn, actor_id, command_id, event_id,"
+        " recorded_at) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
+        " %s, %s)",
+        (
+            new_id(),
+            project_id,
+            item_ref,
+            old.document_id,
+            document.id,
+            layer.id,
+            document.page_count,
+            document.artifact_hash,
+            effective_licence,
+            licence,
+            clean_reason,
+            reset.stages_affected,
+            reset.decisions_voided,
+            reset.conflicts_withdrawn,
+            actor_id,
+            command_id,
+            event.event_id,
+            event.recorded_at,
+        ),
+    )
+    updated = FullText(
+        item_ref=item_ref,
+        document_id=document.id,
+        layer_id=layer.id,
+        page_count=document.page_count,
+        licence=effective_licence,
+    )
+    return ReplacedFullText(
+        full_text=updated,
+        previous_document_id=old.document_id,
+        stages_affected=reset.stages_affected,
+        decisions_voided=reset.decisions_voided,
+        conflicts_withdrawn=reset.conflicts_withdrawn,
+        recorded_at=event.recorded_at,
+    )
+
+
 __all__ = [
     "FULL_TEXT_DETACHED",
+    "FULL_TEXT_REPLACED",
     "MAX_MENTIONS",
     "AssignmentFullText",
     "ConflictFullText",
     "CriterionMentions",
+    "ReplacedFullText",
     "WrongDocument",
     "ai_quote",
     "ai_quotes",
     "mark_wrong_document",
     "mentions",
+    "replace_full_text",
     "terms",
 ]

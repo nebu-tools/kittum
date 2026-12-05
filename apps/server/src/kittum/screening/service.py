@@ -74,10 +74,12 @@ from kittum.screening.types import (
     QueueItem,
     RecordFacts,
     RecordPrompt,
+    ResetResult,
     Reveal,
     ReviewerColumn,
     ScopeStatus,
     SecondOpinionContext,
+    SendToAdjudicationResult,
     SheetDecision,
     SheetExported,
     StageInfo,
@@ -87,7 +89,7 @@ from kittum.screening.types import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from kittum.core import Clock, Id
     from kittum.db import Tx
@@ -118,6 +120,7 @@ AI_READ = "screening.ai_read"
 DECIDED = "screening.decided"
 UNDONE = "screening.undone"
 ITEM_WITHDRAWN = "screening.item_withdrawn"
+ITEM_RESET = "screening.item_reset"
 CONFLICT_OPENED = "screening.conflict_opened"
 CONFLICT_UPDATED = "screening.conflict_updated"
 CONFLICT_WITHDRAWN = "screening.conflict_withdrawn"
@@ -154,6 +157,7 @@ class JudgeWork(NamedTuple):
     numbers: dict[str, int]
     instructions: JudgeInstructions
     protocol_hash: str
+    text_generations: dict[str, int]
 
 
 class _Item(NamedTuple):
@@ -592,13 +596,15 @@ class Screening:
         row = store.stage_row(tx, project_id, stage_id)
         info = store.stage_info(row)
         topic = self._topic(tx, row)
+        items, text_generations = _items(tx, row, item_refs)
         return JudgeWork(
             info=info,
-            items=_items(tx, row, item_refs),
+            items=items,
             criteria=criteria_for(topic, row["scope_id"], row["stage"]),
             numbers=criterion_numbers(topic),
             instructions=topic.judge,
             protocol_hash=info.protocol_hash,
+            text_generations=text_generations,
         )
 
     def attach_verdicts(
@@ -611,15 +617,18 @@ class Screening:
         stage_id: Id,
         verdicts: Sequence[Verdict],
         protocol_hash: str | None = None,
+        text_generations: Mapping[str, int] | None = None,
     ) -> Receipt:
         """Record the judge's verdicts as the stage's AI readings.
 
         `protocol_hash` is the protocol version the verdicts were judged under (the stage's,
-        when left out). Verdicts of a version the stage no longer reads with are dropped: a
-        re-judge enqueued newer ones. An item already read under this version keeps its reading;
-        one read under another version gets the new reading in its place, and the old one stays
-        in `screening_ai_reading_log` and the ledger. Human decisions are never touched, and a
-        reveal a reviewer saw stays what it was.
+        when left out). `text_generations` is the per-item text generation the verdicts were
+        judged against; any verdict whose item moved on to a newer full-text generation (because
+        its PDF was replaced) is dropped. Verdicts of a protocol version the stage no longer reads
+        with are dropped: a re-judge enqueued newer ones. An item already read under this version
+        and text generation keeps its reading; one read under another version or generation gets
+        the new reading in its place, and the old one stays in `screening_ai_reading_log` and the
+        ledger. Human decisions are never touched, and a reveal a reviewer saw stays what it was.
         """
         command = Command(
             command_id=command_id,
@@ -630,36 +639,54 @@ class Screening:
                 "stage_id": str(stage_id),
                 "items": [v.item_ref for v in verdicts],
                 **({"protocol_hash": protocol_hash} if protocol_hash else {}),
+                **(
+                    {"text_generations": dict(text_generations)}
+                    if text_generations is not None
+                    else {}
+                ),
             },
         )
 
-        def load(tx: Tx, _: Command) -> tuple[dict[str, Any], set[str], dict[str, str]]:
+        def load(
+            tx: Tx, _: Command
+        ) -> tuple[dict[str, Any], dict[str, int], dict[str, tuple[str, int]]]:
             row = store.stage_row(tx, project_id, stage_id)
             items = tx.execute(
-                "select i.item_ref, r.protocol_hash from screening_item i"
+                "select i.item_ref, i.text_generation, r.protocol_hash,"
+                " r.text_generation as reading_generation from screening_item i"
                 " left join screening_ai_reading r"
                 " on r.stage_id = i.stage_id and r.item_ref = i.item_ref where i.stage_id = %s",
                 (stage_id,),
             ).fetchall()
             return (
                 row,
-                {r["item_ref"] for r in items},
-                {r["item_ref"]: r["protocol_hash"] for r in items if r["protocol_hash"]},
+                {r["item_ref"]: int(r["text_generation"]) for r in items},
+                {
+                    r["item_ref"]: (r["protocol_hash"], int(r["reading_generation"]))
+                    for r in items
+                    if r["protocol_hash"]
+                },
             )
 
         def decide(
-            command: Command, state: tuple[dict[str, Any], set[str], dict[str, str]]
-        ) -> RunDecision[tuple[str, list[Verdict]]]:
-            row, refs, read = state
+            command: Command,
+            state: tuple[dict[str, Any], dict[str, int], dict[str, tuple[str, int]]],
+        ) -> RunDecision[tuple[str, list[tuple[Verdict, int]]]]:
+            row, generations, read = state
             judged_under = protocol_hash or row["protocol_hash"]
-            new: dict[str, Verdict] = {}
+            new: dict[str, tuple[Verdict, int]] = {}
             for v in verdicts:
-                if v.item_ref not in refs or v.scope_id != row["scope_id"]:
+                if v.item_ref not in generations or v.scope_id != row["scope_id"]:
                     raise InvalidDecision(f"verdict for {v.item_ref} is not for this stage")
                 if v.judge_config_id != row["judge_config_id"]:
                     raise InvalidDecision(f"the stage is judged by {row['judge_config_id']}")
-                if read.get(v.item_ref) != judged_under:
-                    new.setdefault(v.item_ref, v)
+                current_gen = generations[v.item_ref]
+                if text_generations is not None:
+                    judged_gen = text_generations.get(v.item_ref)
+                    if judged_gen is not None and judged_gen != current_gen:
+                        continue
+                if read.get(v.item_ref) != (judged_under, current_gen):
+                    new.setdefault(v.item_ref, (v, current_gen))
             if not new or judged_under != row["protocol_hash"]:
                 return RunDecision()
             payload = {
@@ -672,9 +699,10 @@ class Screening:
                         "excludes": v.excludes,
                         "rank": ai_rank(v),
                         "raw_output_hash": v.raw_output_hash,
-                        **({"replaces": read[v.item_ref]} if v.item_ref in read else {}),
+                        "text_generation": gen,
+                        **({"replaces": read[v.item_ref][0]} if v.item_ref in read else {}),
                     }
-                    for v in new.values()
+                    for v, gen in new.values()
                 ],
             }
             return RunDecision(
@@ -684,11 +712,11 @@ class Screening:
 
         def apply(
             tx: Tx,
-            decision: RunDecision[tuple[str, list[Verdict]]],
+            decision: RunDecision[tuple[str, list[tuple[Verdict, int]]]],
             events: tuple[AuditEvent, ...],
         ):
             if decision.changes is None:
-                return  # nothing new: read already, or under a version the stage left
+                return  # nothing new: read already, or under a version/text the stage left
             judged_under, new = decision.changes
             rows = [
                 (
@@ -696,6 +724,7 @@ class Screening:
                     v.item_ref,
                     v.judge_config_id,
                     judged_under,
+                    gen,
                     v.excludes,
                     ai_rank(v),
                     Jsonb([c.model_dump(mode="json") for c in v.criteria]),
@@ -704,12 +733,12 @@ class Screening:
                     events[0].event_id,
                     events[0].recorded_at,
                 )
-                for v in new
+                for v, gen in new
             ]
             columns = (
-                "(stage_id, item_ref, judge_config_id, protocol_hash, excludes, rank, criteria,"
-                " flags, raw_output_hash, event_id, recorded_at)"
-                " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                "(stage_id, item_ref, judge_config_id, protocol_hash, text_generation,"
+                " excludes, rank, criteria, flags, raw_output_hash, event_id, recorded_at)"
+                " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
             )
             with tx.cursor() as cur:
                 cur.executemany(
@@ -717,7 +746,9 @@ class Screening:
                     + columns
                     + " on conflict (stage_id, item_ref) do update set"
                     " judge_config_id = excluded.judge_config_id,"
-                    " protocol_hash = excluded.protocol_hash, excludes = excluded.excludes,"
+                    " protocol_hash = excluded.protocol_hash,"
+                    " text_generation = excluded.text_generation,"
+                    " excludes = excluded.excludes,"
                     " rank = excluded.rank, criteria = excluded.criteria, flags = excluded.flags,"
                     " raw_output_hash = excluded.raw_output_hash, event_id = excluded.event_id,"
                     " recorded_at = excluded.recorded_at",
@@ -979,13 +1010,15 @@ class Screening:
         row = store.stage_row(tx, project_id, bench["stage_id"])
         protocol = ReviewProtocol.model_validate(bench["protocol"])
         topic = topic_for(protocol, row["scope_id"], bench["topic_id"])
+        items, text_generations = _items(tx, row, bench["item_refs"])
         return JudgeWork(
             info=store.stage_info(row),
-            items=_items(tx, row, bench["item_refs"]),
+            items=items,
             criteria=criteria_for(topic, row["scope_id"], row["stage"]),
             numbers=criterion_numbers(topic),
             instructions=topic.judge,
             protocol_hash=bench["protocol_hash"],
+            text_generations=text_generations,
         )
 
     def finish_bench(
@@ -1140,7 +1173,8 @@ class Screening:
             ref = item_ref
         else:
             raise NotAssigned(f"actor {viewer_id} may not see the AI's prompt for this record")
-        (item,) = _items(tx, row, [ref]) or (None,)
+        items, _ = _items(tx, row, [ref])
+        (item,) = items or (None,)
         if item is None:
             raise NotAssigned(f"record {ref} is not in this stage")
         topic = self._topic(tx, row)
@@ -2121,7 +2155,14 @@ class Screening:
             open_ = next((c for c in st["conflicts"] if c["state"] == "open"), None)
             withdrawn: list[_ConflictChange] = []
             if open_ is not None:
-                withdrawn.append(_ConflictChange("withdraw", open_["id"], a["item_ref"]))
+                if "lead_referred" in open_["kinds"]:
+                    withdrawn.append(
+                        _ConflictChange(
+                            "update", open_["id"], a["item_ref"], ("lead_referred",), _etag()
+                        )
+                    )
+                else:
+                    withdrawn.append(_ConflictChange("withdraw", open_["id"], a["item_ref"]))
             events += [
                 _conflict_event(project_id, reviewer_id, a["stage_id"], c) for c in withdrawn
             ]
@@ -2311,6 +2352,197 @@ class Screening:
         receipt = self._commands.execute(tx, command, decide, load=load, apply=apply)
         return WithdrawResult(recorded_at=receipt.accepted_at)
 
+    def reset_full_text_item(
+        self,
+        tx: Tx,
+        *,
+        command_id: Id,
+        project_id: Id,
+        actor_id: Id,
+        item_ref: str,
+        text: str,
+        reason: str,
+    ) -> ResetResult:
+        """Reset a record in every full-text stage after the lead replaces its PDF.
+
+        Updates the item's text to the new layer's text, voids all prior human decisions on the
+        old PDF (recording append-only `screening_undo` rows so historical cutoffs keep the old
+        decisions intact), withdraws any open or resolved conflicts on the old PDF, clears the
+        old current AI reading (keeping `screening_ai_reading_log` intact), and enqueues fresh
+        judge jobs so the AI reads the new PDF and the record returns to reviewers' queues.
+        """
+        clean_reason = reason.strip()
+        command = Command(
+            command_id=command_id,
+            project_id=project_id,
+            type="screening.reset_full_text_item",
+            actor_id=actor_id,
+            payload={"item_ref": item_ref, "reason": clean_reason},
+        )
+
+        def load(tx: Tx, _: Command) -> list[dict[str, Any]]:
+            stages = tx.execute(
+                "select s.id, s.mode from screening_item i"
+                " join screening_stage s on s.id = i.stage_id"
+                " where s.project_id = %s and s.stage = 'full_text' and i.item_ref = %s"
+                " order by s.opened_at, s.id",
+                (project_id, item_ref),
+            ).fetchall()
+            loaded: list[dict[str, Any]] = []
+            for s in stages:
+                peers = store.item_assignments(tx, s["id"], item_ref)
+                conflicts = [
+                    c for c in store.conflicts(tx, s["id"], item_ref) if c["state"] != "withdrawn"
+                ]
+                loaded.append({"stage": s, "peers": peers, "conflicts": conflicts})
+            return loaded
+
+        def decide(_: Command, stages: list[dict[str, Any]]) -> RunDecision[dict[str, Any]]:
+            if not clean_reason:
+                raise InvalidDecision("Replacing a PDF requires a reason.")
+            events: list[EventDraft] = []
+            jobs: list[JobSpec] = []
+            plan: list[dict[str, Any]] = []
+            for st in stages:
+                sid = st["stage"]["id"]
+                peers = st["peers"]
+                conflicts = st["conflicts"]
+                voided_assignments: list[dict[str, Any]] = []
+                for p in peers:
+                    undone = [
+                        x
+                        for x in dict.fromkeys(
+                            (p["provisional_decision_id"], p["final_decision_id"])
+                        )
+                        if x is not None
+                    ]
+                    if undone or p["state"] != "pending" or p["revealed"]:
+                        voided_assignments.append(
+                            {
+                                "assignment_id": p["id"],
+                                "undone": undone,
+                                "revision": p["revision"] + 1,
+                                "etag": _etag(),
+                            }
+                        )
+                withdrawn_conflicts = [
+                    _ConflictChange("withdraw", c["id"], item_ref, tuple(c["kinds"]))
+                    for c in conflicts
+                ]
+                events.append(
+                    _event(
+                        project_id,
+                        ITEM_RESET,
+                        actor_id,
+                        {
+                            "stage_id": str(sid),
+                            "item_ref": item_ref,
+                            "reason": clean_reason,
+                            "voided_assignments": [
+                                str(v["assignment_id"]) for v in voided_assignments
+                            ],
+                            "withdrawn_conflicts": [
+                                str(c.conflict_id) for c in withdrawn_conflicts
+                            ],
+                        },
+                    )
+                )
+                for c in withdrawn_conflicts:
+                    events.append(_conflict_event(project_id, actor_id, sid, c))
+                jobs.append(
+                    JobSpec(
+                        project_id=project_id,
+                        kind=JUDGE_JOB,
+                        stage_key=f"{JUDGE_JOB}:{sid}:replace:{command_id}",
+                        payload={"stage_id": str(sid), "item_refs": [item_ref]},
+                    )
+                )
+                plan.append(
+                    {
+                        "stage_id": sid,
+                        "all_assignment_ids": [p["id"] for p in peers],
+                        "voided": voided_assignments,
+                        "conflicts": withdrawn_conflicts,
+                    }
+                )
+            return RunDecision(events=tuple(events), jobs=tuple(jobs), changes={"plan": plan})
+
+        def apply(
+            tx: Tx, result: RunDecision[dict[str, Any]], events: tuple[AuditEvent, ...]
+        ) -> None:
+            assert result.changes is not None
+            idx = 0
+            for item in result.changes["plan"]:
+                sid = item["stage_id"]
+                reset_event = events[idx]
+                idx += 1
+                tx.execute(
+                    "update screening_item set text = %s, text_generation = text_generation + 1,"
+                    " rescreen = false, withdrawn_reason = null, withdrawn_event_id = null"
+                    " where stage_id = %s and item_ref = %s",
+                    (text, sid, item_ref),
+                )
+                tx.execute(
+                    "delete from screening_ai_reading where stage_id = %s and item_ref = %s",
+                    (sid, item_ref),
+                )
+                voided_ids = set()
+                for v in item["voided"]:
+                    aid = v["assignment_id"]
+                    voided_ids.add(aid)
+                    tx.execute(
+                        "insert into screening_undo (id, assignment_id, command_id, event_id,"
+                        " undone_decision_ids, revision, etag, recorded_at)"
+                        " values (%s, %s, %s, %s, %s, %s, %s, %s)",
+                        (
+                            new_id(),
+                            aid,
+                            uuid.uuid5(command_id, f"reset:{aid}"),
+                            reset_event.event_id,
+                            v["undone"],
+                            v["revision"],
+                            v["etag"],
+                            reset_event.recorded_at,
+                        ),
+                    )
+                    tx.execute(
+                        "update screening_assignment set state = 'pending', revealed = false,"
+                        " revision = %s, etag = %s, provisional_decision_id = null,"
+                        " final_decision_id = null, consults_decision_id = null where id = %s",
+                        (v["revision"], v["etag"], aid),
+                    )
+                for aid in item["all_assignment_ids"]:
+                    if aid not in voided_ids:
+                        tx.execute(
+                            "update screening_assignment set revision = revision + 1, etag = %s,"
+                            " consults_decision_id = null where id = %s",
+                            (_etag(), aid),
+                        )
+                for c in item["conflicts"]:
+                    c_event = events[idx]
+                    idx += 1
+                    self._write_conflict(tx, c, sid, c_event)
+
+        counts = {"stages": 0, "voided": 0, "conflicts": 0}
+
+        def counted_decide(
+            cmd: Command, stages: list[dict[str, Any]]
+        ) -> RunDecision[dict[str, Any]]:
+            res = decide(cmd, stages)
+            assert res.changes is not None
+            counts["stages"] = len(res.changes["plan"])
+            counts["voided"] = sum(len(p["voided"]) for p in res.changes["plan"])
+            counts["conflicts"] = sum(len(p["conflicts"]) for p in res.changes["plan"])
+            return res
+
+        receipt = self._commands.execute(tx, command, counted_decide, load=load, apply=apply)
+        return ResetResult(
+            stages_affected=counts["stages"],
+            decisions_voided=counts["voided"],
+            conflicts_withdrawn=counts["conflicts"],
+            recorded_at=receipt.accepted_at,
+        )
+
     def own_reveal(
         self, tx: Tx, project_id: Id, reviewer_id: Id, assignment_id: Id
     ) -> Reveal | None:
@@ -2325,6 +2557,110 @@ class Screening:
         return Reveal.model_validate(row["reveal"]) if row and row["reveal"] else None
 
     # Adjudication
+
+    def send_to_adjudication(
+        self,
+        tx: Tx,
+        *,
+        command_id: Id,
+        project_id: Id,
+        actor_id: Id,
+        stage_id: Id,
+        item_refs: Sequence[str],
+        reason: str | None = None,
+    ) -> SendToAdjudicationResult:
+        """Send one or more records of a stage to adjudication (lead action).
+
+        Records already in an open conflict are counted as `already_open` without opening a
+        duplicate. Mode S stages have no adjudication and refuse the request. Sentinels and
+        withdrawn records cannot be sent to adjudication.
+        """
+        refs = tuple(dict.fromkeys(item_refs))
+        clean_reason = (reason or "").strip() or None
+        command = Command(
+            command_id=command_id,
+            project_id=project_id,
+            type="screening.send_to_adjudication",
+            actor_id=actor_id,
+            payload={
+                "stage_id": str(stage_id),
+                "item_refs": list(refs),
+                **({"reason": clean_reason} if clean_reason is not None else {}),
+            },
+        )
+
+        def load(tx: Tx, _: Command) -> dict[str, Any]:
+            row = store.stage_row(tx, project_id, stage_id)
+            items = {
+                r["item_ref"]: r
+                for r in tx.execute(
+                    "select item_ref, kind, withdrawn_event_id from screening_item"
+                    " where stage_id = %s and item_ref = any(%s)",
+                    (stage_id, list(refs)),
+                ).fetchall()
+            }
+            open_refs = {
+                r["item_ref"]
+                for r in tx.execute(
+                    "select item_ref from screening_conflict"
+                    " where stage_id = %s and item_ref = any(%s) and state = 'open'",
+                    (stage_id, list(refs)),
+                ).fetchall()
+            }
+            return {"stage": row, "items": items, "open_refs": open_refs}
+
+        def decide(_: Command, st: dict[str, Any]) -> RunDecision[list[_ConflictChange]]:
+            row = st["stage"]
+            if not refs:
+                raise InvalidDecision("Choose at least one record to send to adjudication.")
+            if ScreeningMode(row["mode"]) == ScreeningMode.S or not row["adjudicators"]:
+                raise InvalidDecision(
+                    "mode S has no adjudication: a second opinion settles a record"
+                )
+            changes: list[_ConflictChange] = []
+            events: list[EventDraft] = []
+            for ref in refs:
+                it = st["items"].get(ref)
+                if it is None:
+                    raise InvalidDecision(f"record {ref} is not in this stage")
+                if it["kind"] != "record":
+                    raise InvalidDecision("A sentinel cannot be sent to adjudication.")
+                if it["withdrawn_event_id"] is not None:
+                    raise InvalidDecision(
+                        f"record {ref} was taken out of screening as the wrong document"
+                    )
+                if ref in st["open_refs"]:
+                    continue
+                change = _ConflictChange("open", _random_id(), ref, ("lead_referred",), _etag())
+                changes.append(change)
+                payload: dict[str, Any] = {
+                    "conflict_id": str(change.conflict_id),
+                    "stage_id": str(stage_id),
+                    "item_ref": ref,
+                    "kinds": ["lead_referred"],
+                }
+                if clean_reason is not None:
+                    payload["reason"] = clean_reason
+                events.append(_event(project_id, CONFLICT_OPENED, actor_id, payload))
+            return RunDecision(events=tuple(events), changes=changes)
+
+        def apply(
+            tx: Tx,
+            result: RunDecision[list[_ConflictChange]],
+            events: tuple[AuditEvent, ...],
+        ) -> None:
+            if not result.changes:
+                return
+            for change, event in zip(result.changes, events, strict=True):
+                self._write_conflict(tx, change, stage_id, event)
+
+        receipt = self._commands.execute(tx, command, decide, load=load, apply=apply)
+        sent = len(receipt.event_seqs)
+        return SendToAdjudicationResult(
+            sent=sent,
+            already_open=len(refs) - sent,
+            recorded_at=receipt.accepted_at,
+        )
 
     def adjudication_queue(
         self,
@@ -2646,27 +2982,32 @@ class Screening:
         )
 
 
-def _items(tx: Tx, row: dict[str, Any], item_refs: Sequence[str]) -> list[ScreeningItem]:
-    """The stage's items for the judge, in the order of `item_refs`."""
+def _items(
+    tx: Tx, row: dict[str, Any], item_refs: Sequence[str]
+) -> tuple[list[ScreeningItem], dict[str, int]]:
+    """The stage's items for the judge, in the order of `item_refs`, with their text generations."""
     rows = tx.execute(
-        "select item_ref, title, text from screening_item where stage_id = %s"
+        "select item_ref, title, text, text_generation from screening_item where stage_id = %s"
         " and item_ref = any(%s)",
         (row["id"], list(item_refs)),
     ).fetchall()
     by_ref = {r["item_ref"]: r for r in rows}
-    return [
+    items = [
         ScreeningItem(
             item_ref=ref, stage=row["stage"], title=by_ref[ref]["title"], text=by_ref[ref]["text"]
         )
         for ref in item_refs
         if ref in by_ref
     ]
+    generations = {ref: int(by_ref[ref]["text_generation"]) for ref in item_refs if ref in by_ref}
+    return items, generations
 
 
 def _ai_column(tx: Tx, stage_id: Id, item_ref: str) -> AiColumn:
     """The AI's reading of an item, with each verified quote placed in it."""
     reading = store.reading(tx, stage_id, item_ref)
-    assert reading is not None
+    if reading is None:
+        return AiColumn(excludes=False, criteria=(), quote_spans={})
     item = store.item(tx, stage_id, item_ref)
     spans = {
         c.criterion_id: span

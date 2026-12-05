@@ -53,6 +53,7 @@ export type ProjectSummary = KittumApi.ProjectSummary;
 export type Member = KittumApi.Member;
 export type AdjudicationItem = KittumApi.AdjudicationItem;
 export type AdjudicationResult = KittumApi.AdjudicationResult;
+export type SendToAdjudicationResult = KittumApi.SendToAdjudicationResult;
 export type ReviewerColumn = KittumApi.ReviewerColumn;
 export type CriterionVerdict = KittumApi.CriterionVerdict;
 export type Progress = KittumApi.Progress;
@@ -119,6 +120,7 @@ export type RetrievalItem = KittumApi.RetrievalItem;
 export type RetrievalStatus = KittumApi.RetrievalStatus;
 export type RetrievalStatusNote = KittumApi.RetrievalStatusNote;
 export type FullText = KittumApi.FullText;
+export type ReplacedFullText = KittumApi.ReplacedFullText;
 
 // Enrichment from the open sources and the open-access end of the full-text waterfall.
 export type EnrichmentRun = KittumApi.EnrichmentRun;
@@ -352,6 +354,8 @@ export type RunListing = KittumApi.RunListing;
 export type ExtractionSchema = KittumApi.ExtractionSchema;
 export type ReportInfo = KittumApi.ReportInfo;
 export type Acceptance = KittumApi.Acceptance;
+export type Adjustment = KittumApi.Adjustment;
+export type ValueInterval = KittumApi.ValueInterval;
 export type Assertion = KittumApi.Assertion;
 
 // kittum.appraisal, as the server serves it: risk-of-bias appraisals of included reports, one

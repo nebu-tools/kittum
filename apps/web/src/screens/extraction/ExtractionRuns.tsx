@@ -646,6 +646,7 @@ function ValueRow({
           anchors,
           valueOf,
           text: review.layer.text,
+          acceptance: acceptance ?? null,
           acceptanceAnchor: acceptance?.anchor_id ?? a?.anchor_id,
         })
       : null;

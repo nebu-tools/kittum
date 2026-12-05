@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 STARTED = "appraisal.started"
 ANSWERED = "appraisal.answered"
 OVERRIDDEN = "appraisal.overridden"
+VOIDED = "appraisal.voided"
 OVERALL = "overall"
 
 MAX_MENTIONS = 40
@@ -242,13 +243,25 @@ def appraisals(
     report_ids: list[Id] | None = None,
     cutoff_seq: int | None = None,
 ) -> list[Appraisal]:
-    """The project's appraisals, as of the cutoff if one is given, by study, report, and result."""
+    """The project's active appraisals, as of the cutoff if one is given, by study, report, and
+    result."""
     rows = tx.execute(
         "select * from appraisal where project_id = %s"
         " and (%s::uuid[] is null or report_id = any(%s::uuid[]))"
         " and (%s::bigint is null or event_seq <= %s::bigint)"
+        " and ((%s::bigint is null and voided_seq is null)"
+        "  or (%s::bigint is not null and (voided_seq is null or voided_seq > %s::bigint)))"
         " order by study_label, report_title, result, id",
-        (project_id, report_ids, report_ids, cutoff_seq, cutoff_seq),
+        (
+            project_id,
+            report_ids,
+            report_ids,
+            cutoff_seq,
+            cutoff_seq,
+            cutoff_seq,
+            cutoff_seq,
+            cutoff_seq,
+        ),
     ).fetchall()
     return [_view(tx, row, cutoff_seq) for row in rows]
 
@@ -343,7 +356,7 @@ def start(
         raise AppraisalError("Name the result or outcome you appraise.")
     clash = tx.execute(
         "select id from appraisal where project_id = %s and report_id = %s and instrument = %s"
-        " and result = %s",
+        " and result = %s and voided_seq is null",
         (project_id, report_id, instrument_id, result),
     ).fetchone()
     if clash is not None:
@@ -431,6 +444,10 @@ def answer(
     if done is not None:
         return get(tx, project_id, done["appraisal_id"])
     row = _lock(tx, project_id, appraisal_id)
+    if row["voided_seq"] is not None:
+        raise AppraisalError(
+            "This appraisal was voided because the report's full-text PDF was replaced."
+        )
     if full_text_document_id != row["document_id"]:
         raise AppraisalError(
             "The report's full text is no longer the PDF this appraisal was made on."
@@ -515,6 +532,10 @@ def override(
     if done is not None:
         return get(tx, project_id, done["appraisal_id"])
     row = _lock(tx, project_id, appraisal_id)
+    if row["voided_seq"] is not None:
+        raise AppraisalError(
+            "This appraisal was voided because the report's full-text PDF was replaced."
+        )
     current = _view(tx, row, None)
     targets: dict[str, Override | None] = {d.id: d.override for d in current.domains}
     targets[OVERALL] = current.override
@@ -565,3 +586,50 @@ def override(
         ),
     )
     return get(tx, project_id, appraisal_id)
+
+
+def void_for_document(
+    tx: Tx,
+    ledger: Ledger,
+    *,
+    project_id: Id,
+    report_id_ref: str,
+    document_id: Id,
+    actor_id: Id,
+    reason: str,
+) -> int:
+    """Void all active appraisals on a replaced document of a report, preserving full history.
+
+    Voided appraisals are excluded from active queries and reports as of the voiding ledger seq
+    and no longer block starting a fresh `(instrument, result)` appraisal on the replacement PDF.
+    """
+    clean_reason = reason.strip()
+    rows = tx.execute(
+        "select * from appraisal where project_id = %s and document_id = %s"
+        " and report_id::text = %s and voided_seq is null"
+        " order by event_seq, id for update",
+        (project_id, document_id, report_id_ref),
+    ).fetchall()
+    for row in rows:
+        event = _event(
+            tx,
+            ledger,
+            project_id,
+            actor_id,
+            VOIDED,
+            {
+                "item_ref": str(row["report_id"]),
+                "appraisal_id": str(row["id"]),
+                "study_id": str(row["study_id"]),
+                "document_id": str(row["document_id"]),
+                "instrument": row["instrument"],
+                "result": row["result"],
+                "reason": clean_reason,
+            },
+        )
+        tx.execute(
+            "update appraisal set voided_at = %s, voided_by = %s, voided_event_id = %s,"
+            " voided_seq = %s, void_reason = %s where id = %s",
+            (event.recorded_at, actor_id, event.event_id, event.seq, clean_reason, row["id"]),
+        )
+    return len(rows)

@@ -617,6 +617,7 @@ create table screening_item (
     rescreen boolean not null default false,
     title text not null,
     text text not null,
+    text_generation integer not null default 1,
     facts jsonb not null,
     withdrawn_reason text check (withdrawn_reason in ('wrong_document')),
     withdrawn_event_id uuid,
@@ -746,6 +747,7 @@ create table screening_ai_reading (
     event_id uuid not null,
     recorded_at timestamptz not null,
     protocol_hash char(64) not null,
+    text_generation integer not null default 1,
     primary key (stage_id, item_ref),
     foreign key (stage_id, item_ref) references screening_item (stage_id, item_ref)
 );
@@ -755,6 +757,7 @@ create table screening_ai_reading_log (
     item_ref text not null,
     judge_config_id text not null,
     protocol_hash char(64) not null,
+    text_generation integer not null default 1,
     excludes boolean not null,
     rank integer not null,
     criteria jsonb not null,
@@ -1084,6 +1087,8 @@ create table extraction_proposal (
     path text not null check (path in ('janus', 'llm')),
     value text,
     unit text,
+    adjustment text check (adjustment in ('adjusted', 'unadjusted')),
+    interval jsonb,
     status text not null check (status in ('extracted', 'missing', 'ambiguous', 'invalid', 'error')),
     message text,
     quote text,
@@ -1096,7 +1101,7 @@ create table extraction_proposal (
 
 create table extraction_acceptance (
     id uuid primary key,
-    field_id uuid not null unique references extraction_field (id),
+    field_id uuid not null references extraction_field (id),
     run_id uuid not null references extraction_run (id),
     project_id uuid not null references project (id),
     key_hash char(64) not null,
@@ -1105,14 +1110,26 @@ create table extraction_acceptance (
     grouped boolean not null,
     value text,
     unit text,
+    adjustment text check (adjustment in ('adjusted', 'unadjusted')),
+    interval jsonb,
+    reason text,
     anchor_id uuid not null references anchor (id),
     reviewer_id uuid not null,
     source_viewed_ms integer not null check (source_viewed_ms >= 0),
     recheck boolean not null,
     accepted_at timestamptz not null,
-    event_seq bigint not null
+    event_seq bigint not null,
+    active boolean not null default true,
+    superseded_at timestamptz,
+    superseded_seq bigint,
+    reopened_at timestamptz,
+    reopened_by uuid,
+    reopened_seq bigint,
+    reopen_reason text
 );
 
+create unique index extraction_acceptance_active on extraction_acceptance (field_id) where active;
+create index extraction_acceptance_by_field on extraction_acceptance (field_id, event_seq);
 create index extraction_acceptance_by_key on extraction_acceptance (project_id, key_hash, event_seq);
 
 -- ---------------------------------------------------------------------------------------------
@@ -1203,9 +1220,17 @@ create table appraisal (
     event_id uuid not null,
     event_seq bigint not null,
     created_at timestamptz not null,
-    unique (project_id, report_id, instrument, result)
+    voided_at timestamptz,
+    voided_by uuid references actor (id),
+    voided_event_id uuid,
+    voided_seq bigint,
+    void_reason text,
+    check ((voided_seq is null) = (voided_event_id is null))
 );
 
+create unique index appraisal_active_unique
+    on appraisal (project_id, report_id, instrument, result)
+    where voided_seq is null;
 create index appraisal_by_report on appraisal (project_id, report_id);
 
 create table appraisal_answer (
@@ -1294,6 +1319,32 @@ create table full_text_detachment (
 );
 
 create index full_text_detachment_item on full_text_detachment (project_id, item_ref);
+
+-- A full-text PDF replaced by the methods lead. `command_id` makes a retried request return the
+-- original replacement result without mutating active state, and rejects reuse with a different
+-- payload.
+create table full_text_replacement (
+    id uuid primary key,
+    project_id uuid not null references project (id),
+    item_ref text not null,
+    previous_document_id uuid not null references document (id),
+    document_id uuid not null references document (id),
+    layer_id uuid not null references layer (id),
+    page_count integer,
+    artifact_hash char(64) not null,
+    licence text,
+    requested_licence text,
+    reason text not null,
+    stages_affected integer not null,
+    decisions_voided integer not null,
+    conflicts_withdrawn integer not null,
+    actor_id uuid not null references actor (id),
+    command_id uuid not null unique,
+    event_id uuid not null,
+    recorded_at timestamptz not null
+);
+
+create index full_text_replacement_item on full_text_replacement (project_id, item_ref);
 
 -- Enrichment runs over a corpus revision, and open-access retrieval runs over the reports sought
 -- for retrieval. Each run is one job; these rows hold what it did, record by record and report by
@@ -1412,6 +1463,7 @@ drop table retrieval_run_report;
 drop table retrieval_run;
 drop table enrichment_run_record;
 drop table enrichment_run;
+drop table full_text_replacement;
 drop table full_text_detachment;
 drop table full_text;
 drop table project_member;

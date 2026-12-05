@@ -4,8 +4,28 @@
       "AcceptBody": {
         "additionalProperties": false,
         "properties": {
+          "adjustment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Adjustment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "command_id": {
             "$ref": "#/components/schemas/Id"
+          },
+          "interval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ValueInterval"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "override_failed_checks": {
             "default": false,
@@ -60,6 +80,21 @@
             "title": "Accepted At",
             "type": "string"
           },
+          "active": {
+            "default": true,
+            "title": "Active",
+            "type": "boolean"
+          },
+          "adjustment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Adjustment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "anchor_id": {
             "$ref": "#/components/schemas/Id"
           },
@@ -81,15 +116,80 @@
           "id": {
             "$ref": "#/components/schemas/Id"
           },
+          "interval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ValueInterval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "key": {
             "$ref": "#/components/schemas/SemanticKey"
           },
           "path": {
             "$ref": "#/components/schemas/Path"
           },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
           "recheck": {
             "title": "Recheck",
             "type": "boolean"
+          },
+          "reopen_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reopen Reason"
+          },
+          "reopened_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reopened At"
+          },
+          "reopened_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Id"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reopened_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reopened Seq"
           },
           "reviewer_id": {
             "$ref": "#/components/schemas/Id"
@@ -100,6 +200,29 @@
           "source_viewed_ms": {
             "title": "Source Viewed Ms",
             "type": "integer"
+          },
+          "superseded_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Superseded At"
+          },
+          "superseded_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Superseded Seq"
           },
           "unit": {
             "anyOf": [
@@ -324,6 +447,13 @@
         ],
         "title": "AdjudicationResult",
         "type": "object"
+      },
+      "Adjustment": {
+        "enum": [
+          "adjusted",
+          "unadjusted"
+        ],
+        "type": "string"
       },
       "AgentConfig": {
         "additionalProperties": false,
@@ -1288,16 +1418,36 @@
       },
       "Assertion": {
         "additionalProperties": false,
-        "description": "An accepted value as reports use it: the latest acceptance per semantic key.",
+        "description": "An accepted value as reports use it: the latest active acceptance per semantic key.",
         "properties": {
           "acceptance_id": {
             "$ref": "#/components/schemas/Id"
+          },
+          "adjustment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Adjustment"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "anchor_id": {
             "$ref": "#/components/schemas/Id"
           },
           "document_hash": {
             "$ref": "#/components/schemas/Sha256"
+          },
+          "interval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ValueInterval"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "key": {
             "$ref": "#/components/schemas/SemanticKey"
@@ -3694,6 +3844,16 @@
       "EditBody": {
         "additionalProperties": false,
         "properties": {
+          "adjustment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Adjustment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "command_id": {
             "$ref": "#/components/schemas/Id"
           },
@@ -3702,12 +3862,34 @@
             "title": "End",
             "type": "integer"
           },
+          "interval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ValueInterval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "path": {
             "$ref": "#/components/schemas/Path"
           },
           "quote": {
             "title": "Quote",
             "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "reviewer_id": {
             "$ref": "#/components/schemas/Id"
@@ -4425,9 +4607,30 @@
       "FieldSpec": {
         "additionalProperties": false,
         "properties": {
+          "adjustment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Adjustment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "description": {
             "title": "Description",
             "type": "string"
+          },
+          "interval_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval Level"
           },
           "policy": {
             "$ref": "#/components/schemas/Policy"
@@ -5092,6 +5295,16 @@
         ],
         "title": "Interval",
         "type": "object"
+      },
+      "IntervalKind": {
+        "enum": [
+          "ci",
+          "cri",
+          "pi",
+          "iqr",
+          "range"
+        ],
+        "type": "string"
       },
       "ItemFlag": {
         "enum": [
@@ -7217,12 +7430,32 @@
       "Proposal": {
         "additionalProperties": false,
         "properties": {
+          "adjustment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Adjustment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "anchor_ids": {
             "items": {
               "$ref": "#/components/schemas/Id"
             },
             "title": "Anchor Ids",
             "type": "array"
+          },
+          "interval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ValueInterval"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "key": {
             "$ref": "#/components/schemas/SemanticKey"
@@ -7694,6 +7927,16 @@
       "QuantitySpec": {
         "additionalProperties": false,
         "properties": {
+          "adjustment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Adjustment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "arms": {
             "default": [],
             "items": {
@@ -7720,6 +7963,17 @@
               }
             ],
             "title": "Description"
+          },
+          "interval_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval Level"
           },
           "locate": {
             "anyOf": [
@@ -8735,6 +8989,69 @@
         "title": "RenderedArtifact",
         "type": "object"
       },
+      "ReopenBody": {
+        "additionalProperties": false,
+        "properties": {
+          "command_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "reason": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "reviewer_id": {
+            "$ref": "#/components/schemas/Id"
+          }
+        },
+        "required": [
+          "command_id",
+          "reviewer_id",
+          "reason"
+        ],
+        "title": "ReopenBody",
+        "type": "object"
+      },
+      "ReplacedFullText": {
+        "additionalProperties": false,
+        "description": "Result of the methods lead replacing a report's PDF with a new one.",
+        "properties": {
+          "conflicts_withdrawn": {
+            "title": "Conflicts Withdrawn",
+            "type": "integer"
+          },
+          "decisions_voided": {
+            "title": "Decisions Voided",
+            "type": "integer"
+          },
+          "full_text": {
+            "$ref": "#/components/schemas/FullText"
+          },
+          "previous_document_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          },
+          "stages_affected": {
+            "title": "Stages Affected",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "full_text",
+          "previous_document_id",
+          "stages_affected",
+          "decisions_voided",
+          "conflicts_withdrawn",
+          "recorded_at"
+        ],
+        "title": "ReplacedFullText",
+        "type": "object"
+      },
       "ReportInfo": {
         "additionalProperties": false,
         "description": "What the review screen shows about the report; the corpus owns the real record.",
@@ -9431,6 +9748,13 @@
                 "type": "null"
               }
             ]
+          },
+          "acceptance_history": {
+            "items": {
+              "$ref": "#/components/schemas/Acceptance"
+            },
+            "title": "Acceptance History",
+            "type": "array"
           },
           "accepted": {
             "anyOf": [
@@ -10586,6 +10910,71 @@
           "quantity"
         ],
         "title": "SemanticKey",
+        "type": "object"
+      },
+      "SendToAdjudicationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "command_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "item_refs": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Item Refs",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "command_id",
+          "actor_id",
+          "item_refs"
+        ],
+        "title": "SendToAdjudicationRequest",
+        "type": "object"
+      },
+      "SendToAdjudicationResult": {
+        "additionalProperties": false,
+        "description": "How many records were sent to adjudication, and how many already had an open conflict.",
+        "properties": {
+          "already_open": {
+            "title": "Already Open",
+            "type": "integer"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          },
+          "sent": {
+            "title": "Sent",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sent",
+          "already_open",
+          "recorded_at"
+        ],
+        "title": "SendToAdjudicationResult",
         "type": "object"
       },
       "Sentinel": {
@@ -12687,6 +13076,51 @@
           "passed"
         ],
         "title": "ValidatorResult",
+        "type": "object"
+      },
+      "ValueInterval": {
+        "additionalProperties": false,
+        "description": "Structured uncertainty or dispersion interval attached to an estimate.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/IntervalKind",
+            "default": "ci"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level"
+          },
+          "lower": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lower"
+          },
+          "upper": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upper"
+          }
+        },
+        "title": "ValueInterval",
         "type": "object"
       },
       "VerifyReport": {
@@ -16203,7 +16637,7 @@
     },
     "/api/projects/{project_id}/extraction/fields/{field_id}/edit": {
       "post": {
-        "description": "Accept the reviewer's own value with the span it came from. The span must hold it.",
+        "description": "Accept the reviewer's own value with the span it came from, or correct an already-accepted\nvalue (which requires a reason and keeps the previous acceptance in history).",
         "operationId": "editAndAcceptExtractionField",
         "parameters": [
           {
@@ -16260,6 +16694,70 @@
           }
         },
         "summary": "Edit Route",
+        "tags": [
+          "extraction"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/extraction/fields/{field_id}/reopen": {
+      "post": {
+        "description": "Reopen an accepted extraction field with a reason. The prior acceptance stays in history.",
+        "operationId": "reopenExtractionField",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "field_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Field Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReopenBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Acceptance"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reopen Route",
         "tags": [
           "extraction"
         ]
@@ -16983,6 +17481,113 @@
           }
         },
         "summary": "Attach Full Text Route",
+        "tags": [
+          "projects"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/full-texts/{item_ref}/replace": {
+      "post": {
+        "description": "Replace a report's full-text PDF with a new one (methods lead only). Records a ledger\nevent, voids decisions made on the old PDF in every affected full-text stage, and returns\nthe report to reviewers' queues. 415 for a non-PDF, 413 if larger than\n`KITTUM_UPLOAD_MAX_BYTES`.",
+        "operationId": "replaceFullText",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "item_ref",
+            "required": true,
+            "schema": {
+              "title": "Item Ref",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "actor_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "command_id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "reason",
+            "required": true,
+            "schema": {
+              "maxLength": 2000,
+              "minLength": 1,
+              "title": "Reason",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "licence",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Licence"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/pdf": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplacedFullText"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Replace Full Text Route",
         "tags": [
           "projects"
         ]
@@ -20015,6 +20620,70 @@
           }
         },
         "summary": "Rejudge",
+        "tags": [
+          "screening"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/screening/stages/{stage_id}/send-to-adjudication": {
+      "post": {
+        "description": "Send one or more records of a stage to adjudication. Methods lead only (403 otherwise);\nrefused in mode S (422).",
+        "operationId": "sendToAdjudication",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stage_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Stage Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendToAdjudicationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendToAdjudicationResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Send To Adjudication Route",
         "tags": [
           "screening"
         ]

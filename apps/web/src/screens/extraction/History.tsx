@@ -33,6 +33,7 @@ export function ValueHistory({
   field,
   fields,
   acceptance,
+  acceptanceHistory,
   accepted,
   ownValue = null,
   edited = null,
@@ -48,6 +49,8 @@ export function ValueHistory({
   /** The run's fields, for the interval beside an estimate. */
   fields: ReadonlyArray<ReviewField>;
   acceptance: Acceptance | null;
+  /** Full history of acceptances on this field, including superseded and reopened ones. */
+  acceptanceHistory?: ReadonlyArray<Acceptance>;
   /** The accepted path, when the acceptance itself is not at hand. */
   accepted: Path | null;
   /** The reviewer's own value, accepted in this session. */
@@ -75,6 +78,7 @@ export function ValueHistory({
     anchors,
     valueOf: (f) => (f === field && ownValue !== null ? ownValue : shownValue(f)),
     text,
+    acceptance: acceptance ?? null,
     acceptanceAnchor: acceptance?.anchor_id,
     extraQuotes: edited ? [edited.quote] : [],
   });
@@ -163,6 +167,46 @@ export function ValueHistory({
             </li>
           );
         })}
+        {(acceptanceHistory ?? field.acceptance_history ?? [])
+          .filter((h) => !h.active && h.id !== acceptance?.id)
+          .map((h) => {
+            const actor = names.get(h.reviewer_id) ?? "A reviewer";
+            const reopener = h.reopened_by ? (names.get(h.reopened_by) ?? "A reviewer") : null;
+            return (
+              <li key={h.id} className="relative text-ink-2" data-testid="history-prior-acceptance">
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1.5 -left-[21px] size-2.5 rounded-full border-2 border-sheet-2 bg-rule-strong"
+                />
+                <p>
+                  <span className="font-semibold text-ink">{actor}</span>{" "}
+                  {h.edited ? (
+                    <>
+                      previously corrected the value to{" "}
+                      <span className="font-semibold tabular-nums">{h.value}</span>
+                      {h.unit ? `${unitGap(h.unit)}${h.unit}` : ""}
+                    </>
+                  ) : (
+                    <>
+                      previously accepted{" "}
+                      <span className="font-semibold tabular-nums">{h.value}</span> from{" "}
+                      {PATH_NAME[h.path]}
+                    </>
+                  )}
+                  , {formatDateTime(h.accepted_at)}
+                  {h.reason ? ` — “${h.reason}”` : ""}
+                  {h.reopened_at ? (
+                    <>
+                      {" · "}reopened by {reopener ?? "a reviewer"}, {formatDateTime(h.reopened_at)}
+                      {h.reopen_reason ? ` (“${h.reopen_reason}”)` : ""}
+                    </>
+                  ) : h.superseded_at ? (
+                    <> · superseded {formatDateTime(h.superseded_at)}</>
+                  ) : null}
+                </p>
+              </li>
+            );
+          })}
         <li className="relative" data-testid="history-acceptance">
           <span
             aria-hidden="true"
@@ -185,6 +229,7 @@ export function ValueHistory({
                     ? `, in place of what ${PATH_NAME[replaced.path]} read (${read(replaced)})`
                     : ""}
                   , and accepted it
+                  {acceptance.reason ? ` — “${acceptance.reason}”` : ""}
                 </>
               ) : (
                 <>

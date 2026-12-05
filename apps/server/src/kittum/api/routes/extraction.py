@@ -32,6 +32,7 @@ from kittum.core import Id, NotFoundError, Record
 from kittum.extraction import (
     Acceptance,
     AcceptRequest,
+    Adjustment,
     AgentConfig,
     Assertion,
     Edit,
@@ -40,11 +41,13 @@ from kittum.extraction import (
     ExtractionSchema,
     GroupAcceptRequest,
     Path,
+    ReopenRequest,
     ReportInfo,
     ReviewField,
     RunListing,
     RunRequest,
     SchemaError,
+    ValueInterval,
     accept,
     assertions,
     get_run,
@@ -52,6 +55,7 @@ from kittum.extraction import (
     list_fields,
     list_runs,
     load_schema,
+    reopen,
     request_run,
     review,
     run_of_field,
@@ -88,6 +92,8 @@ class AcceptBody(Record):
     path: Path
     source_viewed_ms: Annotated[int, Field(ge=0)]
     override_failed_checks: bool = False
+    adjustment: Adjustment | None = None
+    interval: ValueInterval | None = None
 
 
 class EditBody(Record):
@@ -99,6 +105,15 @@ class EditBody(Record):
     start: Annotated[int, Field(ge=0)]
     end: Annotated[int, Field(gt=0)]
     quote: str
+    reason: Annotated[str | None, Field(max_length=2000)] = None
+    adjustment: Adjustment | None = None
+    interval: ValueInterval | None = None
+
+
+class ReopenBody(Record):
+    command_id: Id
+    reviewer_id: Id
+    reason: Annotated[str, Field(min_length=1, max_length=2000)]
 
 
 class GroupAcceptBody(Record):
@@ -269,7 +284,8 @@ def accept_route(project_id: Id, field_id: Id, body: AcceptBody, ctx: Context) -
 
 @router.post("/fields/{field_id}/edit", operation_id="editAndAcceptExtractionField")
 def edit_route(project_id: Id, field_id: Id, body: EditBody, ctx: Context) -> Acceptance:
-    """Accept the reviewer's own value with the span it came from. The span must hold it."""
+    """Accept the reviewer's own value with the span it came from, or correct an already-accepted
+    value (which requires a reason and keeps the previous acceptance in history)."""
     commands = _commands(ctx)
     request = AcceptRequest(
         command_id=body.command_id,
@@ -278,12 +294,40 @@ def edit_route(project_id: Id, field_id: Id, body: EditBody, ctx: Context) -> Ac
         reviewer_id=body.reviewer_id,
         path=body.path,
         source_viewed_ms=body.source_viewed_ms,
-        edit=Edit(value=body.value, start=body.start, end=body.end, quote=body.quote),
+        reason=body.reason,
+        adjustment=body.adjustment,
+        interval=body.interval,
+        edit=Edit(
+            value=body.value,
+            start=body.start,
+            end=body.end,
+            quote=body.quote,
+            reason=body.reason,
+            adjustment=body.adjustment,
+            interval=body.interval,
+        ),
     )
     with _errors(), ctx.db.transaction() as tx:
         run = run_of_field(tx, project_id, field_id)
         _visible_run(tx, project_id, run.id, body.reviewer_id)
         return accept(tx, commands, request, artifacts=ctx.artifacts, clock=ctx.clock)
+
+
+@router.post("/fields/{field_id}/reopen", operation_id="reopenExtractionField")
+def reopen_route(project_id: Id, field_id: Id, body: ReopenBody, ctx: Context) -> Acceptance:
+    """Reopen an accepted extraction field with a reason. The prior acceptance stays in history."""
+    commands = _commands(ctx)
+    request = ReopenRequest(
+        command_id=body.command_id,
+        project_id=project_id,
+        field_id=field_id,
+        reviewer_id=body.reviewer_id,
+        reason=body.reason,
+    )
+    with _errors(), ctx.db.transaction() as tx:
+        run = run_of_field(tx, project_id, field_id)
+        _visible_run(tx, project_id, run.id, body.reviewer_id)
+        return reopen(tx, commands, request, clock=ctx.clock)
 
 
 @router.post("/runs/{run_id}/group-accept", operation_id="groupAcceptExtractionFields")
