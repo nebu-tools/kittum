@@ -76,11 +76,25 @@ describe("estimateFacts", () => {
       adjustment: null,
       interval: null,
     } as unknown as ReviewField["acceptance"];
+    const siblingLower = {
+      key: { endpoint: "abstinence", arm: "comp", timepoint: "m6" },
+      labels: { endpoint: "Abstinence" },
+      spec: { quantity: "ci_lower", description: "Lower CI" },
+      proposals: [{ value: "1.10", quote: "1.10", anchor_ids: [] }],
+      acceptance: null,
+    } as unknown as ReviewField;
+    const siblingUpper = {
+      key: { endpoint: "abstinence", arm: "comp", timepoint: "m6" },
+      labels: { endpoint: "Abstinence" },
+      spec: { quantity: "ci_upper", description: "Upper CI" },
+      proposals: [{ value: "1.83", quote: "1.83", anchor_ids: [] }],
+      acceptance: null,
+    } as unknown as ReviewField;
     const facts = estimateFacts({
       field: f,
-      fields: [f],
+      fields: [f, siblingLower, siblingUpper],
       anchors: new Map(),
-      valueOf: () => "1.42",
+      valueOf: (x) => (x === siblingLower ? "1.10" : x === siblingUpper ? "1.83" : "1.42"),
       acceptance: corrected,
     });
     expect(facts.adjustment).toBeNull();

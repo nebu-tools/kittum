@@ -333,21 +333,6 @@ export const estimateFacts = ({
         intervalFrom: "fields",
       };
     }
-    const sibling = (quantity: string) =>
-      fields.find((f) => f.spec.quantity === quantity && sameCell(f, field));
-    const lower = sibling("ci_lower");
-    const upper = sibling("ci_upper");
-    if (lower || upper) {
-      const lo = lower ? valueOf(lower) : null;
-      const hi = upper ? valueOf(upper) : null;
-      return {
-        label,
-        adjustment,
-        adjustmentFrom,
-        interval: `95% CI ${lo ?? "–"} to ${hi ?? "–"}`,
-        intervalFrom: "fields",
-      };
-    }
     return { ...none, label, adjustment, adjustmentFrom };
   }
 
