@@ -41,7 +41,11 @@ class Language:
     equivalents: dict[str, str] = field(default_factory=dict)
     """Spellings that mean the same term, beyond one inflection, mapped to the English one."""
     other_designs: tuple[str, ...] = ()
-    """Unambiguous non-trial study designs, for study-type inclusion criteria."""
+    """Unambiguous non-trial study designs, for study-type inclusion criteria requiring a trial."""
+    non_randomized_designs: tuple[str, ...] = ()
+    """Designs incompatible only with an explicit randomization requirement."""
+    uncontrolled_designs: tuple[str, ...] = ()
+    """Designs incompatible only with an explicit controlled or randomized requirement."""
     design_nouns: str = ""
     """Nouns that can end a self-describing design phrase ("study", "Studie")."""
     self_descriptions: tuple[str, ...] = ()
@@ -232,12 +236,16 @@ ENGLISH = Language(
         "narrative review",
         "literature review",
         "economic evaluation",
-        "single-arm",
-        "before-and-after",
         "non-interventional",
         "non-experimental",
+    ),
+    non_randomized_designs=(
         "non-randomized",
         "non-randomised",
+    ),
+    uncontrolled_designs=(
+        "single-arm",
+        "before-and-after",
     ),
     design_nouns=(
         "study studies design analysis analyses review reviews series report reports "
@@ -341,8 +349,12 @@ GERMAN = Language(
         "übersichtsarbeit",
         "nicht-interventionelle",
         "nicht-interventionell",
+    ),
+    non_randomized_designs=(
         "nicht-randomisierte",
         "nicht-randomisiert",
+    ),
+    uncontrolled_designs=(
         "einarmige",
         "einarmig",
     ),

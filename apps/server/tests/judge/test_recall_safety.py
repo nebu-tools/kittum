@@ -1075,6 +1075,23 @@ OUTCOME_REPORTED = Criterion(
             "Overall survival was not reported.",
             "Overall survival was not reported",
         ),
+        # Non-RCT study_type criteria without keywords preserve their discriminating wording terms.
+        (
+            COHORT_CRITERION,
+            "This study was not prospective.",
+            "not prospective",
+        ),
+        (
+            Criterion(
+                id="C_CHEMO",
+                slot="study_type",
+                text={"en": "Qualitative study"},
+                decidable_at=("title_abstract",),
+                applies_to=(SCOPE,),
+            ),
+            "This study was not qualitative.",
+            "not qualitative",
+        ),
     ],
     ids=[
         "rct-no-keywords-cohort",
@@ -1088,6 +1105,8 @@ OUTCOME_REPORTED = Criterion(
         "uk-us-haemorrhage-hemorrhage",
         "inflected-received-and-therapies",
         "inflected-reported-outcome",
+        "non-rct-prospective-cohort-not-prospective",
+        "non-rct-qualitative-study-not-qualitative",
     ],
 )
 def test_criterion_aware_off_criterion_verifies_supported_exclusions(
@@ -1174,6 +1193,73 @@ def test_criterion_aware_off_criterion_verifies_supported_exclusions(
             "not a randomized trial",
             "negation",
         ),
+        # Prefix guard must stay active on non-study-type / exclusion criteria even with keywords.
+        (
+            Criterion(
+                id="C_CHEMO",
+                slot="population",
+                polarity="exclude",
+                text={"en": "Smokers"},
+                keywords=("smokers", "non-smokers"),
+                decidable_at=("title_abstract",),
+                applies_to=(SCOPE,),
+            ),
+            "Participants were non-smokers.",
+            "Participants were non-smokers",
+            "negation",
+        ),
+        # Negated alternative design stays unclear even when the criterion wording ends in "study".
+        (
+            Criterion(
+                id="C_CHEMO",
+                slot="study_type",
+                text={"en": "Randomized controlled study"},
+                keywords=("cohort",),
+                decidable_at=("title_abstract",),
+                applies_to=(SCOPE,),
+            ),
+            "This was not a cohort study.",
+            "not a cohort study",
+            "polarity",
+        ),
+        (
+            Criterion(
+                id="C_CHEMO",
+                slot="study_type",
+                text={"en": "Randomized controlled study"},
+                keywords=("study", "cohort"),
+                decidable_at=("title_abstract",),
+                applies_to=(SCOPE,),
+            ),
+            "This was not a cohort study.",
+            "not a cohort study",
+            "polarity",
+        ),
+        # Generic "Clinical trial" must not reject single-arm or non-randomized trials.
+        (
+            Criterion(
+                id="C_CHEMO",
+                slot="study_type",
+                text={"en": "Clinical trial"},
+                decidable_at=("title_abstract",),
+                applies_to=(SCOPE,),
+            ),
+            "This was a single-arm study of 100 patients.",
+            "a single-arm study",
+            "off_criterion",
+        ),
+        (
+            Criterion(
+                id="C_CHEMO",
+                slot="study_type",
+                text={"en": "Clinical trial"},
+                decidable_at=("title_abstract",),
+                applies_to=(SCOPE,),
+            ),
+            "This was a non-randomized study of 100 patients.",
+            "a non-randomized study",
+            "off_criterion",
+        ),
     ],
     ids=[
         "rct-no-keywords-not-controlled",
@@ -1187,6 +1273,11 @@ def test_criterion_aware_off_criterion_verifies_supported_exclusions(
         "negated-non-randomized",
         "german-beobachtungsstudie-with-zufallsprinzip",
         "direct-design-negation-with-trailing-clause",
+        "exclusion-criterion-prefix-guard-preserved",
+        "negated-cohort-study-on-randomized-controlled-study",
+        "negated-cohort-study-with-explicit-study-keyword",
+        "clinical-trial-allows-single-arm",
+        "clinical-trial-allows-non-randomized",
     ],
 )
 def test_criterion_aware_off_criterion_keeps_unsupported_exclusions_unclear(

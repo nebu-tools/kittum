@@ -198,7 +198,7 @@ _MEASUREMENTS = _vocabulary(
 _DESIGN_NOUNS = (
     frozenset().union(*(_vocabulary(lang.design_nouns) for lang in _ALL)) | _MEASUREMENTS
 )
-_DESIGN_IDENTIFIERS = _DESIGN_NOUNS | _vocabulary("trial trials experiment experiments")
+_TRIAL_IDENTIFIERS = _vocabulary("trial trials experiment experiments")
 _PLACED = _vocabulary("at among")  # "a cohort study at baseline" is a measurement too
 _MEASURED = _PLACED | _vocabulary("of in during with from for on to by")
 
@@ -337,12 +337,25 @@ def _wording_terms(criterion: Criterion) -> frozenset[str]:
     return frozenset(_term(w) for t in _wordings(criterion) for w, *_ in _tokens(t) if _content(w))
 
 
-_BUILTIN_OTHER_DESIGNS: frozenset[tuple[str, ...]] = frozenset(
+_BUILTIN_NON_TRIAL_DESIGNS: frozenset[tuple[str, ...]] = frozenset(
     tuple(_term(w) for w, *_ in _tokens(d) if w not in _PUNCTUATION)
     for lang in _ALL
     for d in lang.other_designs
 )
-_DESIGN_IDENTIFIER_STEMS: frozenset[str] = frozenset(_term(w) for w in _DESIGN_IDENTIFIERS)
+_BUILTIN_NON_RANDOMIZED_DESIGNS: frozenset[tuple[str, ...]] = frozenset(
+    tuple(_term(w) for w, *_ in _tokens(d) if w not in _PUNCTUATION)
+    for lang in _ALL
+    for d in lang.non_randomized_designs
+)
+_BUILTIN_UNCONTROLLED_DESIGNS: frozenset[tuple[str, ...]] = frozenset(
+    tuple(_term(w) for w, *_ in _tokens(d) if w not in _PUNCTUATION)
+    for lang in _ALL
+    for d in lang.uncontrolled_designs
+)
+_TRIAL_IDENTIFIER_STEMS: frozenset[str] = frozenset(_term(w) for w in _TRIAL_IDENTIFIERS)
+_GENERIC_DESIGN_NOUN_KEYS: frozenset[tuple[str, ...]] = frozenset(
+    (_term(w),) for w in _DESIGN_NOUNS
+)
 
 
 def _is_affirmative_study_type(criterion: Criterion) -> bool:
@@ -353,18 +366,34 @@ def _is_affirmative_study_type(criterion: Criterion) -> bool:
     return bool(wordings) and all(_condition_negative(w) is False for w in wordings)
 
 
-def _requires_trial(criterion: Criterion) -> bool:
-    """Whether a study-type criterion's wording requires a randomized or controlled trial."""
+def _requires_randomized(criterion: Criterion) -> bool:
+    """Whether a study-type criterion's wording explicitly requires randomization."""
     own = _wording_terms(criterion)
-    return any(t.startswith("random") or t == "trial" for t in own)
+    return any(t.startswith("random") or t == "rct" for t in own)
+
+
+def _requires_controlled(criterion: Criterion) -> bool:
+    """Whether a study-type criterion's wording explicitly requires a control/comparator arm."""
+    own = _wording_terms(criterion)
+    return any(
+        t.startswith(("controll", "kontroll", "compar", "vergleich", "multi-arm")) for t in own
+    )
+
+
+def _requires_trial(criterion: Criterion) -> bool:
+    """Whether a study-type criterion's wording requires an interventional trial."""
+    own = _wording_terms(criterion)
+    return _requires_randomized(criterion) or any(t in _TRIAL_IDENTIFIER_STEMS for t in own)
 
 
 def _design_wording_terms(criterion: Criterion) -> tuple[tuple[str, ...], ...]:
-    """Design-identifying terms of a study-type criterion's own wording (e.g. "randomized",
-    "trial", "study"), excluding generic modifiers like "controlled" or "blinded"."""
+    """Trial-identifying terms of a study-type criterion's own wording (e.g. "randomized",
+    "trial", "randomized controlled trial"), excluding generic modifiers ("controlled", "blinded")
+    and generic nouns ("study", "design") so non-RCT criteria keep their own discriminating words
+    and negated alternative designs do not match on a generic noun."""
     own = _wording_terms(criterion)
     terms: set[tuple[str, ...]] = {
-        (t,) for t in own if t.startswith("random") or t in _DESIGN_IDENTIFIER_STEMS
+        (t,) for t in own if t.startswith("random") or t in _TRIAL_IDENTIFIER_STEMS
     }
     if any(t.startswith("random") for t in own) and "trial" in own:
         terms.add(("randomiz", "controll", "trial"))
@@ -467,8 +496,11 @@ def _related(word: str, terms: frozenset[str]) -> bool:
 
 
 def _other_designs(criterion: Criterion) -> frozenset[tuple[str, ...]]:
-    """Designs distinct from the criterion's own wording: protocol keywords and, on affirmative
-    trial-design inclusion criteria, built-in non-trial designs."""
+    """Alternative designs distinct from an affirmative study-type inclusion criterion's own
+    wording: protocol keywords plus built-in designs strictly incompatible with the criterion's
+    stated requirement."""
+    if not _is_affirmative_study_type(criterion):
+        return frozenset()
     own = _wording_terms(criterion)
     candidates: set[tuple[str, ...]] = set()
     if criterion.keywords:
@@ -476,8 +508,12 @@ def _other_designs(criterion: Criterion) -> frozenset[tuple[str, ...]]:
             tuple(_term(w) for w, *_ in _tokens(k) if w not in _PUNCTUATION)
             for k in criterion.keywords
         )
-    if _is_affirmative_study_type(criterion) and _requires_trial(criterion):
-        candidates.update(_BUILTIN_OTHER_DESIGNS)
+    if _requires_trial(criterion):
+        candidates.update(_BUILTIN_NON_TRIAL_DESIGNS)
+    if _requires_randomized(criterion):
+        candidates.update(_BUILTIN_NON_RANDOMIZED_DESIGNS)
+    if _requires_randomized(criterion) or _requires_controlled(criterion):
+        candidates.update(_BUILTIN_UNCONTROLLED_DESIGNS)
     return frozenset(k for k in candidates if k and any(not _related(t, own) for t in k))
 
 
@@ -686,7 +722,10 @@ def _check_not_met(
         and not condition_negative
     ):
         others = _other_designs(criterion)
-        designs = [r.keys <= others for r in readings]
+        designs = [
+            bool(r.keys & others) and (r.keys - others) <= _GENERIC_DESIGN_NOUN_KEYS
+            for r in readings
+        ]
         if any(designs):
             # Another design than the one required: stated as the record's own, it fails the
             # criterion; negated, it says nothing. A record that also names the required design
