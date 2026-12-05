@@ -27,10 +27,13 @@ from kittum.app import (
     OpenAccessRun,
     RecordEnrichmentView,
     RecordFlag,
+    RetrievalStatus,
+    RetrievalStatusNote,
     RetryPlan,
     RetryPreview,
     UploadResult,
     assign_upload,
+    correct_record_identifiers,
     discard_upload,
     held_uploads,
     latest_enrichment_run,
@@ -47,6 +50,7 @@ from kittum.app import (
     request_retry,
     require_lead,
     retry_preview,
+    set_retrieval_status,
     upload_full_text,
 )
 from kittum.core import Id, NotFoundError, Record
@@ -62,6 +66,27 @@ router = APIRouter(prefix="/api/projects/{project_id}", tags=["enrichment"])
 
 class StartRequest(Record):
     actor_id: Id
+
+
+class StartOpenAccessRequest(Record):
+    actor_id: Id
+    report_ids: tuple[Id, ...] | None = None
+    """Optional subset of reports sought without a full text to check."""
+
+
+class CorrectIdentifiersRequest(Record):
+    actor_id: Id
+    doi: str | None = None
+    pmid: str | None = None
+    pmcid: str | None = None
+    reason: str = ""
+
+
+class RetrievalStatusRequest(Record):
+    actor_id: Id
+    status: RetrievalStatus | None
+    """`requested`, `unavailable`, or None to clear."""
+    note: str | None = None
 
 
 class AssignRequest(Record):
@@ -147,12 +172,38 @@ def get_record(
 
 
 @router.post(
+    "/enrichment/records/{occurrence_id}/identifiers",
+    operation_id="correctRecordIdentifiers",
+)
+def correct_identifiers(
+    project_id: Id, occurrence_id: Id, body: CorrectIdentifiersRequest, ctx: Context
+) -> RecordEnrichmentView:
+    """Correct or clear a record's identifiers (e.g. after a wrong match) and clear its
+    wrong-match failure."""
+    with _errors(), ctx.db.transaction() as tx:
+        require_lead(tx, project_id, body.actor_id)
+        return correct_record_identifiers(
+            tx,
+            project_id,
+            occurrence_id,
+            doi=body.doi,
+            pmid=body.pmid,
+            pmcid=body.pmcid,
+            reason=body.reason,
+            actor_id=body.actor_id,
+            ledger=ctx.require_ledger(),
+            clock=ctx.clock,
+        )
+
+
+@router.post(
     "/retrieval/open-access",
     operation_id="startOpenAccessRetrieval",
     status_code=status.HTTP_202_ACCEPTED,
 )
-def start_open_access(project_id: Id, body: StartRequest, ctx: Context) -> OpenAccessRun:
-    """Walk the open-access waterfall for every report sought for retrieval without a full text."""
+def start_open_access(project_id: Id, body: StartOpenAccessRequest, ctx: Context) -> OpenAccessRun:
+    """Walk the open-access waterfall for every report sought for retrieval without a full text,
+    or only the named `report_ids`."""
     with _errors(), ctx.db.transaction() as tx:
         require_lead(tx, project_id, body.actor_id)
         return request_open_access(
@@ -162,6 +213,29 @@ def start_open_access(project_id: Id, body: StartRequest, ctx: Context) -> OpenA
             actor_id=body.actor_id,
             ledger=ctx.require_ledger(),
             queue=_queue(ctx),
+            clock=ctx.clock,
+            report_ids=list(body.report_ids) if body.report_ids is not None else None,
+        )
+
+
+@router.post(
+    "/retrieval/reports/{report_id}/status",
+    operation_id="setRetrievalStatus",
+)
+def update_retrieval_status(
+    project_id: Id, report_id: Id, body: RetrievalStatusRequest, ctx: Context
+) -> RetrievalStatusNote | None:
+    """Set or clear a manual retrieval status (`requested`, `unavailable`) for a report."""
+    with _errors(), ctx.db.transaction() as tx:
+        require_lead(tx, project_id, body.actor_id)
+        return set_retrieval_status(
+            tx,
+            project_id,
+            report_id,
+            status=body.status,
+            note=body.note,
+            actor_id=body.actor_id,
+            ledger=ctx.require_ledger(),
             clock=ctx.clock,
         )
 

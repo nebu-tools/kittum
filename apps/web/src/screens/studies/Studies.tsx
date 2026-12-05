@@ -20,7 +20,7 @@ import type {
   SourceRecord,
 } from "../../data/schema.ts";
 import { run, WorkbenchError } from "../../data/workbench.ts";
-import { formatDate } from "../../lib/format.ts";
+import { formatDate, formatDateTime } from "../../lib/format.ts";
 import { sourceLabel, studyLabel } from "../../lib/labels.ts";
 import { Button } from "../../ui/Button.tsx";
 import { EmptyState } from "../../ui/Empty.tsx";
@@ -103,6 +103,7 @@ export function StudiesScreen() {
   const [detailOpen, setDetailOpen] = useState(false);
   const [showAllSingles, setShowAllSingles] = useState(false);
   const [showAllLinked, setShowAllLinked] = useState(false);
+  const [expandedStudies, setExpandedStudies] = useState<ReadonlySet<string>>(new Set());
   /** The open record's enrichment, under the occurrence it belongs to. */
   const [detail, setDetail] = useState<{
     readonly id: string;
@@ -220,6 +221,9 @@ export function StudiesScreen() {
         id: record.occurrence_id,
         title: record.title,
         label: studyLabel(record.authors, record.year),
+        doi: record.doi ?? null,
+        pmid: record.pmid ?? null,
+        pmcid: record.pmcid ?? null,
       })),
     [byOccurrence],
   );
@@ -591,6 +595,7 @@ export function StudiesScreen() {
               reports={corpus.reports.length}
               studies={studies.length}
               eventSeq={corpus.revision.event_seq ?? 0}
+              builtAt={corpus.revision.created_at ?? null}
               reportWord={[report_, reports_]}
               studyWord={[study, studies_]}
             >
@@ -617,6 +622,10 @@ export function StudiesScreen() {
                     records={recordNames}
                     flags={flags}
                     onOpenRecord={openRecordById}
+                    onCorrected={() => {
+                      void load();
+                      void loadEnrichment();
+                    }}
                   />
                 ) : null}
                 {pending.length > 0 ? (
@@ -714,24 +723,67 @@ export function StudiesScreen() {
                     <div className="-mx-5">
                       <LinkedHeader studyWord={study} />
                       <ol aria-label={`Linked ${studies_}`}>
-                        {linkedShown.map((group) => {
-                          const ids = group.reports.flatMap((r) =>
-                            r.records.map((x) => x.occurrence_id),
-                          );
-                          const first = ids[0];
-                          return (
-                            <LinkedStudy
-                              key={group.studyId}
-                              group={group}
-                              open={ids.some((id) => isCurrent(id) || marked.has(id))}
-                              onOpen={() => first && select(first)}
-                              links={corpus.links ?? []}
-                              reportWord={[report_, reports_]}
-                              locate={locate}
-                              recordRow={recordRow}
-                            />
-                          );
-                        })}
+                        {(() => {
+                          let prevMatch: string | null = null;
+                          let prevFound: string | null = null;
+                          let prevStatus: string | null = null;
+                          return linkedShown.map((group) => {
+                            const ids = group.reports.flatMap((r) =>
+                              r.records.map((x) => x.occurrence_id),
+                            );
+                            const inStudy = new Set(ids);
+                            const ours = (corpus.links ?? []).filter((l) =>
+                              l.occurrence_ids.some((id) => inStudy.has(id)),
+                            );
+                            const matchText = [...new Set(ours.map(matchName))].join(", ");
+                            const foundText = [
+                              ...new Set(
+                                group.reports.flatMap((r) =>
+                                  r.records.map((record) => {
+                                    const { search } = locate(r, record);
+                                    return sourceLabel(record.source, search?.platform);
+                                  }),
+                                ),
+                              ),
+                            ].join(", ");
+                            const statusText = ours.some((l) => l.linked_by === "merged_by_hand")
+                              ? "Merged by hand"
+                              : "Confirmed";
+                            const repeatMatch = prevMatch === matchText;
+                            const repeatFound = prevFound === foundText;
+                            const repeatStatus = prevStatus === statusText;
+                            prevMatch = matchText;
+                            prevFound = foundText;
+                            prevStatus = statusText;
+                            const first = ids[0];
+                            const selectedHere = ids.some((id) => isCurrent(id) || marked.has(id));
+                            const isOpen = expandedStudies.has(group.studyId) || selectedHere;
+                            const toggleStudy = () => {
+                              setExpandedStudies((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(group.studyId)) next.delete(group.studyId);
+                                else next.add(group.studyId);
+                                return next;
+                              });
+                              if (!isOpen && first) select(first);
+                            };
+                            return (
+                              <LinkedStudy
+                                key={group.studyId}
+                                group={group}
+                                open={isOpen}
+                                onToggle={toggleStudy}
+                                links={corpus.links ?? []}
+                                reportWord={[report_, reports_]}
+                                locate={locate}
+                                recordRow={recordRow}
+                                repeatMatch={repeatMatch}
+                                repeatFound={repeatFound}
+                                repeatStatus={repeatStatus}
+                              />
+                            );
+                          });
+                        })()}
                       </ol>
                       {linked.length > FOLDED ? (
                         <div className="px-4 py-2">
@@ -889,6 +941,7 @@ function CorpusCount({
   reports,
   studies,
   eventSeq,
+  builtAt,
   reportWord: [report, reportsWord],
   studyWord: [study, studiesWord],
   children,
@@ -899,6 +952,7 @@ function CorpusCount({
   reports: number;
   studies: number;
   eventSeq: number;
+  builtAt: string | null;
   reportWord: readonly [string, string];
   studyWord: readonly [string, string];
   /** The open work, set after the sum. */
@@ -908,30 +962,37 @@ function CorpusCount({
     .map((search) => `${sourceLabel(search.source, search.platform)} ${search.retrieved_count}`)
     .join(", ");
   return (
-    <p
-      className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-md"
-      aria-label="Corpus figures"
-      title={`As of ledger event ${eventSeq}`}
-    >
-      <Term value={records} testId="corpus-records" title={bySearch || undefined}>
-        {records === 1 ? "record" : "records"} from the searches
-      </Term>
-      <Op>−</Op>
-      <Term value={duplicates} testId="corpus-duplicates">
-        {duplicates === 1 ? "duplicate" : "duplicates"}
-      </Term>
-      <Op>=</Op>
-      <Term value={reports} testId="corpus-reports">
-        {reports === 1 ? report : reportsWord}
-      </Term>
-      <Op>in</Op>
-      <Term value={studies} testId="corpus-studies">
-        {studies === 1 ? study : studiesWord}
-      </Term>
-      {children ? (
-        <span className="ml-6 flex flex-wrap items-baseline gap-x-4">{children}</span>
+    <div>
+      <p
+        className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-md"
+        aria-label="Corpus figures"
+        title={`As of ledger event ${eventSeq}`}
+      >
+        <Term value={records} testId="corpus-records" title={bySearch || undefined}>
+          {records === 1 ? "record" : "records"} from the searches
+        </Term>
+        <Op>−</Op>
+        <Term value={duplicates} testId="corpus-duplicates">
+          {duplicates === 1 ? "duplicate" : "duplicates"}
+        </Term>
+        <Op>=</Op>
+        <Term value={reports} testId="corpus-reports">
+          {reports === 1 ? report : reportsWord}
+        </Term>
+        <Op>in</Op>
+        <Term value={studies} testId="corpus-studies">
+          {studies === 1 ? study : studiesWord}
+        </Term>
+        {children ? (
+          <span className="ml-6 flex flex-wrap items-baseline gap-x-4">{children}</span>
+        ) : null}
+      </p>
+      {builtAt ? (
+        <p className="mt-1 text-xs text-ink-2" data-testid="corpus-built-at">
+          Corpus built {formatDateTime(builtAt)}
+        </p>
       ) : null}
-    </p>
+    </div>
   );
 }
 
@@ -984,42 +1045,49 @@ const matchName = (link: CorpusLink) => {
   return cut > 0 ? words.slice(0, cut).join(" ") : evidence;
 };
 
-const LINKED_COLUMNS = "grid-cols-[minmax(0,1fr)_7.5rem_11rem_8.5rem_8.5rem]";
+const LINKED_COLUMNS = "grid-cols-[1.5rem_minmax(0,1fr)_7.5rem_11rem_8.5rem_3rem]";
 
 /** The header of the linked studies' table. */
 function LinkedHeader({ studyWord }: { studyWord: string }) {
   return (
     <div
-      className={`grid ${LINKED_COLUMNS} gap-x-4 border-b border-rule-strong px-4 py-1.5 text-xs font-medium text-ink-2`}
+      className={`grid ${LINKED_COLUMNS} gap-x-3 border-b border-rule-strong px-4 py-1.5 text-xs font-medium text-ink-2`}
       aria-hidden
     >
+      <span />
       <span>{studyWord.charAt(0).toUpperCase() + studyWord.slice(1)}</span>
       <span>Match</span>
       <span>Found by</span>
       <span>Status</span>
-      <span />
+      <span className="text-right">Rec.</span>
     </div>
   );
 }
 
 /** A study of several records as one row: its name, how its records matched, the searches that
- * found them, and who confirmed it. Its reports and records open with the selection. */
+ * found them, and who confirmed it. Clicking the row toggles its records open or closed. */
 function LinkedStudy({
   group,
   open,
-  onOpen,
+  onToggle,
   links,
   reportWord: [, reportsWord],
   locate,
   recordRow,
+  repeatMatch,
+  repeatFound,
+  repeatStatus,
 }: {
   group: Study;
   open: boolean;
-  onOpen: () => void;
+  onToggle: () => void;
   links: ReadonlyArray<CorpusLink>;
   reportWord: readonly [string, string];
   locate: (report: CorpusReport, record: SourceRecord) => Located;
   recordRow: (located: Located, titled?: boolean) => React.ReactNode;
+  repeatMatch: boolean;
+  repeatFound: boolean;
+  repeatStatus: boolean;
 }) {
   const inStudy = new Set(group.reports.flatMap((r) => r.records.map((x) => x.occurrence_id)));
   const ours = links.filter((l) => l.occurrence_ids.some((id) => inStudy.has(id)));
@@ -1039,33 +1107,54 @@ function LinkedStudy({
   const first = group.reports[0]?.records[0];
   const label = first ? studyLabel(first.authors, first.year) : null;
   const registry = group.reports.some(isRegistry);
+  const count = recordCount(group);
   return (
     <li
       className={`border-b border-rule last:border-b-0 ${open ? "bg-sheet-2/50" : ""}`}
       data-testid="linked-study"
       data-open={open || undefined}
     >
-      <div className={`grid ${LINKED_COLUMNS} items-center gap-x-4 px-4 py-2 text-sm`}>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-label={`${open ? "Hide" : "Show"} ${count} records for ${first?.title ?? "study"}`}
+        onClick={onToggle}
+        className={`grid w-full ${LINKED_COLUMNS} items-center gap-x-3 px-4 py-2 text-left text-sm hover:bg-sheet-2/60`}
+      >
+        <span aria-hidden className="text-xs text-ink-2">
+          {open ? "▾" : "▸"}
+        </span>
         {/* Two lines when folded; the whole title once the row is open. */}
         <span className={`min-w-0 leading-snug ${open ? "" : "line-clamp-2"}`} title={first?.title}>
           {label ? <span className="font-medium">{label}</span> : null}
           {label ? " " : null}
           {first?.title}
         </span>
-        <span title={ours.flatMap((l) => l.evidence).join(". ")}>{matches.join(", ")}</span>
-        <span data-testid="found-by">{found.join(", ")}</span>
-        <span className="inline-flex items-center gap-1.5">
-          <Mark term={{ ...ACCEPTED, label: byHand ? "Merged by hand" : "Confirmed" }} />
+        <span
+          className={repeatMatch ? "text-ink-3" : undefined}
+          data-repeated={repeatMatch || undefined}
+          title={ours.flatMap((l) => l.evidence).join(". ")}
+        >
+          {matches.join(", ")}
+        </span>
+        <span
+          data-testid="found-by"
+          className={repeatFound ? "text-ink-3" : undefined}
+          data-repeated={repeatFound || undefined}
+        >
+          {found.join(", ")}
+        </span>
+        <span
+          className={`inline-flex items-center gap-1.5 ${repeatStatus ? "text-ink-3" : ""}`}
+          data-repeated={repeatStatus || undefined}
+        >
+          <span className={repeatStatus ? "opacity-50" : undefined}>
+            <Mark term={{ ...ACCEPTED, label: byHand ? "Merged by hand" : "Confirmed" }} />
+          </span>
           {byHand ? "Merged by hand" : "Confirmed"}
         </span>
-        <span className="text-right">
-          {open ? null : (
-            <Button size="sm" kind="quiet" onClick={onOpen}>
-              Show {recordCount(group)} records
-            </Button>
-          )}
-        </span>
-      </div>
+        <span className="text-right text-xs text-ink-2 tabular-nums">{count}</span>
+      </button>
       <div hidden={!open} className="px-4 pb-3">
         {registry || group.reports.length > 1 ? (
           <p className="text-xs text-ink-2">
@@ -1208,6 +1297,7 @@ function StudyRecord({
   flag: RecordFlag | undefined;
   actions: React.ReactNode;
 }) {
+  const recordIds = ids(record);
   return (
     <li
       ref={rowRef}
@@ -1215,11 +1305,11 @@ function StudyRecord({
       data-marked={marked || undefined}
       data-testid="study-record"
       onClick={onSelect}
-      className={`grid min-h-9 grid-cols-[1.5rem_9rem_minmax(0,1fr)_auto] items-center gap-3 py-1.5 pr-3 pl-3 text-sm ${
+      className={`grid min-h-9 grid-cols-[1.5rem_9rem_minmax(0,1fr)] items-start gap-x-3 py-2 pr-3 pl-3 text-sm ${
         current ? "bg-petrol-wash/40 shadow-[inset_3px_0_0_var(--petrol)]" : ""
       } ${marked ? "bg-petrol-wash" : ""}`}
     >
-      <span>
+      <span className="pt-0.5">
         {marked ? (
           <span
             className="inline-flex size-4 items-center justify-center rounded-[3px] bg-petrol text-2xs font-bold text-petrol-ink"
@@ -1232,8 +1322,10 @@ function StudyRecord({
       </span>
       <span
         data-testid="record-search"
+        className="pt-0.5"
         title={[
           `Source ID: ${record.source}`,
+          search?.file_name ? `Imported from ${search.file_name}` : null,
           search ? `Search run ${formatDate(search.started_at)}` : null,
         ]
           .filter(Boolean)
@@ -1241,19 +1333,32 @@ function StudyRecord({
       >
         {sourceLabel(record.source, search?.platform)}
       </span>
-      <span>
-        <Flags flag={flag} />
-        {titled ? <Named record={record} /> : null}
-        {titled && ids(record) ? " " : null}
-        <span className="text-ink-2">{ids(record)}</span>
-        {flag?.open_access ? (
-          <>
-            {" "}
-            <span className="ml-2 text-xs font-medium text-include">Open-access location</span>
-          </>
+      <div className="min-w-0">
+        {titled ? (
+          <p className="leading-snug">
+            <Flags flag={flag} />
+            <Named record={record} />
+          </p>
+        ) : (
+          <Flags flag={flag} />
+        )}
+        {recordIds || flag?.open_access ? (
+          <p
+            className={`flex flex-wrap items-baseline gap-x-3 text-xs text-ink-2 ${titled ? "mt-0.5" : ""}`}
+            data-testid="record-ids"
+          >
+            {recordIds ? <span>{recordIds}</span> : null}
+            {flag?.open_access ? (
+              <span className="font-medium text-include">Open-access location</span>
+            ) : null}
+          </p>
         ) : null}
-      </span>
-      <span>{actions}</span>
+        {actions ? (
+          <div className="mt-1.5 -ml-2" data-testid="record-actions">
+            {actions}
+          </div>
+        ) : null}
+      </div>
     </li>
   );
 }

@@ -76,6 +76,8 @@ import type {
   RenderedReport,
   ReportInfo,
   RetrievalItem,
+  RetrievalStatus,
+  RetrievalStatusNote,
   RetryPlan,
   RetryPreview,
   RevealSetting,
@@ -223,6 +225,7 @@ export interface Workbench {
       readonly plan: SearchPlan;
       readonly data: string | Uint8Array;
       readonly format: string;
+      readonly fileName?: string | null;
     },
   ) => Call<SearchExecution>;
   /** A topic's known pool beside its searches: found, missed, and new. */
@@ -470,10 +473,31 @@ export interface Workbench {
   readonly recordEnrichment: (
     request: Caller & { readonly occurrenceId: string },
   ) => Call<RecordEnrichment | null>;
+  /** Corrects or clears a record's identifiers (e.g. after a wrong match). */
+  readonly correctRecordIdentifiers: (
+    request: Caller & {
+      readonly occurrenceId: string;
+      readonly doi: string | null;
+      readonly pmid: string | null;
+      readonly pmcid: string | null;
+      readonly reason?: string;
+    },
+  ) => Call<RecordEnrichment>;
   /** The newest open-access retrieval with each report's attempts, or null before the first. */
   readonly openAccess: (caller: Caller) => Call<OpenAccessRun | null>;
-  /** Walks the open-access waterfall for every report sought without a full text. */
-  readonly startOpenAccess: (caller: Caller) => Call<OpenAccessRun>;
+  /** Walks the open-access waterfall for every report sought without a full text, or only the
+   * named `reportIds`. */
+  readonly startOpenAccess: (
+    request: Caller & { readonly reportIds?: ReadonlyArray<string> },
+  ) => Call<OpenAccessRun>;
+  /** Sets or clears a manual retrieval status (`requested`, `unavailable`) for a report. */
+  readonly setRetrievalStatus: (
+    request: Caller & {
+      readonly reportId: string;
+      readonly status: RetrievalStatus | null;
+      readonly note?: string | null;
+    },
+  ) => Call<RetrievalStatusNote | null>;
   /** What a retry would ask again: the failed sources, with the records and reports they
    * failed for. */
   readonly retryPreview: (caller: Caller) => Call<RetryPreview>;

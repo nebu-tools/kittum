@@ -37,10 +37,17 @@ const search = (
   platform: string,
   strategy: string,
   count: number,
+  extra?: { file_name?: string; limits?: ReadonlyArray<string> },
 ): SearchExecution => ({
   id,
   kind: "file_import",
-  plan: { source, platform, strategy, topic_id: TOPIC },
+  plan: {
+    source,
+    platform,
+    strategy,
+    topic_id: TOPIC,
+    ...(extra?.limits ? { limits: extra.limits } : {}),
+  },
   query_translation: null,
   raw_artifact_hashes: ["a".repeat(64)],
   records: [],
@@ -48,12 +55,23 @@ const search = (
   retrieved_count: count,
   started_at: "2026-11-08T19:55:00Z",
   ended_at: "2026-11-08T19:55:00Z",
+  ...(extra?.file_name ? { file_name: extra.file_name } : {}),
 });
 
 const SEARCHES = [
   // The server lists the newest first.
-  search("s-2", "source1", "Europe PMC", 'TITLE_ABS:"smoking cessation" AND TITLE_ABS:app', 12),
-  search("s-1", "medline", "PubMed", LONG_QUERY, 33),
+  search(
+    "s-2",
+    "source1",
+    "Europe PMC",
+    'TITLE_ABS:"smoking cessation" AND TITLE_ABS:app AND FIRST_PDATE:[2020-01-01 TO 2025-12-31]',
+    12,
+    { file_name: "epmc-export.ris" },
+  ),
+  search("s-1", "medline", "PubMed", LONG_QUERY, 33, {
+    file_name: "pubmed-2026.nbib",
+    limits: ["Published 2015–2025"],
+  }),
 ];
 
 const paper = (id: string, title: string, doi: string | null): PoolEntry => ({
@@ -150,21 +168,32 @@ describe("search", () => {
     // Database names, not the source IDs.
     expect(document.body.textContent).not.toMatch(/medline|source1/);
 
-    // The strip has the counts; the pool's panel lists the papers, named as studies.
+    // The strip has the counts (no duplicate "Show the missing" button); pool tabs show counts.
     const pool = page.getByTestId(`pool-${TOPIC}`);
     await expect.element(summary.getByTestId("pool-missed")).toHaveTextContent("1");
-    await pool.getByRole("tab", { name: /Found/ }).click();
+    await expect
+      .element(summary.getByRole("button", { name: /Show the .* missing/ }))
+      .not.toBeInTheDocument();
+    await expect.element(pool.getByRole("tab", { name: /Not found\s*1/ })).toBeVisible();
+    await expect.element(pool.getByRole("tab", { name: /Found\s*1/ })).toBeVisible();
+    await pool.getByRole("tab", { name: /Found\s*1/ }).click();
     await expect.element(pool.getByRole("list", { name: "Found by the search" })).toBeVisible();
-    await summary.getByRole("button", { name: "Show the 1 missing" }).click();
+    await pool.getByRole("tab", { name: /Not found\s*1/ }).click();
     const missed = pool.getByRole("list", { name: "Not found by the search" });
     await expect.element(missed).toBeVisible();
+    // Not found is styled calmly, not as an error.
+    expect(missed.element().className).not.toContain("border-exclude");
     expect(missed.element().textContent).toContain("Abroms 2014 A Randomized Trial of Text2Quit");
     expect(pool.element().textContent).not.toMatch(/of 2 known papers/);
     await missed.getByRole("button", { name: "Show the abstract" }).click();
     await expect.element(missed.getByText(/^Text2Quit sends text messages/)).toBeVisible();
+    const links = missed.getByTestId("pool-links");
     await expect
-      .element(missed.getByRole("link", { name: "DOI 10.1016/j.amepre.2014.04.010" }))
+      .element(links.getByRole("link", { name: "DOI 10.1016/j.amepre.2014.04.010" }))
       .toHaveAttribute("href", "https://doi.org/10.1016/j.amepre.2014.04.010");
+    await expect
+      .element(links.getByRole("link", { name: "Search the title in PubMed" }))
+      .toBeVisible();
 
     // Taking a file out asks first.
     await pool.getByRole("button", { name: "Remove this file" }).click();
@@ -172,9 +201,18 @@ describe("search", () => {
     await pool.getByRole("button", { name: "Remove it" }).click();
     await expect.poll(() => app.withdrawn).toEqual(["f-1"]);
 
-    // Every query is cut to three lines and offers the same "View full query".
+    // Every query is cut to three lines, shows its imported file name and date range, and offers
+    // "View full query".
     const pubmed = page.getByRole("article", { name: "PubMed search" });
     const europe = page.getByRole("article", { name: "Europe PMC search" });
+    expect(pubmed.element().textContent).toContain("Imported from pubmed-2026.nbib");
+    await expect
+      .element(pubmed.getByTestId("search-date-range"))
+      .toHaveTextContent("Date range: Published 2015–2025");
+    expect(europe.element().textContent).toContain("Imported from epmc-export.ris");
+    await expect
+      .element(europe.getByTestId("search-date-range"))
+      .toHaveTextContent("Date range: 2020-01-01 – 2025-12-31");
     await expect.element(pubmed.getByRole("button", { name: /View full query/ })).toBeVisible();
     await expect.element(europe.getByRole("button", { name: /View full query/ })).toBeVisible();
     expect(missed.element().textContent).toContain("Search the title in PubMed");

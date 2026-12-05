@@ -116,6 +116,8 @@ export type SearchPlan = KittumApi.SearchPlan;
 export type CorpusRevision = KittumApi.CorpusRevision;
 export type Sentinel = KittumApi.Sentinel;
 export type RetrievalItem = KittumApi.RetrievalItem;
+export type RetrievalStatus = KittumApi.RetrievalStatus;
+export type RetrievalStatusNote = KittumApi.RetrievalStatusNote;
 export type FullText = KittumApi.FullText;
 
 // Enrichment from the open sources and the open-access end of the full-text waterfall.
@@ -366,4 +368,6 @@ export interface AppraisalScreen {
   readonly appraisal: Appraisal;
   readonly layer: LayerSummary;
   readonly mentions: ReadonlyArray<readonly [string, ReadonlyArray<Anchor>]>;
+  readonly authors?: ReadonlyArray<string>;
+  readonly year?: number | null;
 }

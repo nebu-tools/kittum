@@ -18,12 +18,12 @@ def save_execution(tx: Tx, project_id: Id, execution: SearchExecution) -> None:
             id, project_id, topic_id, source, platform, kind,
             strategy, limits, query_translation, reported_count,
             retrieved_count, started_at, ended_at, raw_artifact_hashes,
-            skipped_record_ids
+            skipped_record_ids, file_name
         ) values (
             %s, %s, %s, %s, %s, %s,
             %s, %s, %s, %s,
             %s, %s, %s, %s,
-            %s
+            %s, %s
         )
         """,
         (
@@ -42,6 +42,7 @@ def save_execution(tx: Tx, project_id: Id, execution: SearchExecution) -> None:
             execution.ended_at,
             json.dumps(list(execution.raw_artifact_hashes)),
             json.dumps(list(execution.skipped_record_ids)),
+            execution.file_name,
         ),
     )
 
@@ -122,6 +123,7 @@ def _row_to_execution(row: dict[str, Any], records: tuple[SourceRecord, ...]) ->
         retrieved_count=row["retrieved_count"],
         raw_artifact_hashes=tuple(row["raw_artifact_hashes"]),
         skipped_record_ids=tuple(row["skipped_record_ids"]),
+        file_name=row.get("file_name"),
         records=records,
     )
 

@@ -87,9 +87,26 @@ class _State:
         if source not in self.asked:
             self.asked.append(source)
 
-    def fail(self, source: str, error: SourceUnavailable | str) -> None:
+    def fail(
+        self,
+        source: str,
+        error: SourceUnavailable | str,
+        *,
+        returned_title: str | None = None,
+        returned_doi: str | None = None,
+        returned_pmid: str | None = None,
+        returned_pmcid: str | None = None,
+    ) -> None:
         failure = (
-            SourceFailure(source=source, reason=error, kind="other_work")
+            SourceFailure(
+                source=source,
+                reason=error,
+                kind="other_work",
+                returned_title=returned_title,
+                returned_doi=returned_doi,
+                returned_pmid=returned_pmid,
+                returned_pmcid=returned_pmcid,
+            )
             if isinstance(error, str)
             else SourceFailure(
                 source=source,
@@ -109,15 +126,24 @@ class _State:
         doi: str | None = None,
         pmid: str | None = None,
         pmcid: str | None = None,
+        title: str | None = None,
     ) -> bool:
         """Record a failure and return True when an answer names another work than this one."""
+        canon_doi = canonical_doi(doi)
         for name, mine, theirs in (
-            ("DOI", self.doi, canonical_doi(doi)),
+            ("DOI", self.doi, canon_doi),
             ("PMID", _plain(self.pmid), _plain(pmid)),
             ("PMCID", _plain(self.pmcid), _plain(pmcid)),
         ):
             if mine and theirs and mine != theirs:
-                self.fail(source, f"answered for {name} {theirs}, not {mine}")
+                self.fail(
+                    source,
+                    f"answered for {name} {theirs}, not {mine}",
+                    returned_title=title,
+                    returned_doi=canon_doi,
+                    returned_pmid=pmid,
+                    returned_pmcid=pmcid,
+                )
                 return True
         return False
 
@@ -252,7 +278,9 @@ def _from_openalex(states: list[_State], gateway: Gateway, config: EnrichmentCon
         work = (by_doi.get(state.doi) if state.doi else None) or (
             by_pmid.get(state.pmid) if state.pmid else None
         )
-        if work is None or state.conflict(openalex.SOURCE, doi=work.doi, pmid=work.pmid):
+        if work is None or state.conflict(
+            openalex.SOURCE, doi=work.doi, pmid=work.pmid, title=work.title
+        ):
             continue
         state.identity(work.doi, work.pmid, openalex.SOURCE)
         if not state.abstract and work.abstract:
@@ -282,7 +310,7 @@ def _from_europepmc(states: list[_State], gateway: Gateway, config: EnrichmentCo
             by_pmid.get(state.pmid) if state.pmid else None
         )
         if work is None or state.conflict(
-            europepmc.SOURCE, doi=work.doi, pmid=work.pmid, pmcid=work.pmcid
+            europepmc.SOURCE, doi=work.doi, pmid=work.pmid, pmcid=work.pmcid, title=work.title
         ):
             continue
         state.identity(work.doi, work.pmid, europepmc.SOURCE)

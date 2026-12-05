@@ -52,6 +52,8 @@ class SearchExecution(Record):
     # Provider IDs the source returned but cannot map yet (PubMed book records), so that
     # reported_count == retrieved_count + len(skipped_record_ids) for a complete search.
     skipped_record_ids: tuple[str, ...] = ()
+    file_name: str | None = None
+    """Original name of the imported file, for `file_import` executions."""
 
 
 class SourceError(Exception):

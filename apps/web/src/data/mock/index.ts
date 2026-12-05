@@ -678,8 +678,10 @@ export const makeMockWorkbench = (
     startEnrichment: unavailable,
     enrichmentFlags: () => call("other", "enrichmentFlags", null, () => []),
     recordEnrichment: () => call("other", "recordEnrichment", null, () => null),
+    correctRecordIdentifiers: unavailable,
     openAccess: () => call("other", "openAccess", null, () => null),
     startOpenAccess: unavailable,
+    setRetrievalStatus: unavailable,
     retryPreview: () =>
       call("other", "retryPreview", null, () => ({ occurrences: 0, reports: 0, sources: [] })),
     retryFailedSources: unavailable,

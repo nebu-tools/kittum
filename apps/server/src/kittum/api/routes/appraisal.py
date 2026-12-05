@@ -9,6 +9,7 @@ appraised tells how the screeners decided. Anyone else gets 404.
 """
 
 from contextlib import contextmanager
+from datetime import datetime
 from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, HTTPException
@@ -75,6 +76,10 @@ class AppraisalSummary(Record):
     """Answered questions that apply."""
     open: int
     """Questions that apply or may apply and have no answer yet."""
+    created_by: Id
+    created_at: datetime
+    updated_at: datetime | None = None
+    """Latest answer or override timestamp, or `created_at`."""
 
 
 class AppraisableReport(Record):
@@ -82,6 +87,7 @@ class AppraisableReport(Record):
     study_id: Id
     study_label: str
     title: str
+    authors: tuple[str, ...] = ()
     year: int | None
     journal: str | None
     appraisals: list[AppraisalSummary]
@@ -93,6 +99,8 @@ class AppraisalScreen(Record):
     appraisal: Appraisal
     layer: ReviewLayer
     mentions: list[QuestionMentions]
+    authors: tuple[str, ...] = ()
+    year: int | None = None
 
 
 class StartBody(Record):
@@ -173,6 +181,12 @@ def _visible(tx: Tx, project_id: Id, viewer: Id, appraisal_id: Id) -> Appraisal:
 
 def _summary(a: Appraisal) -> AppraisalSummary:
     questions = [q for d in a.domains for q in d.questions]
+    timestamps = [
+        a.created_at,
+        *(q.answered_at for q in questions if q.answered_at is not None),
+        *(d.override.recorded_at for d in a.domains if d.override is not None),
+        *([a.override.recorded_at] if a.override is not None else []),
+    ]
     return AppraisalSummary(
         id=a.id,
         instrument=a.instrument,
@@ -191,6 +205,9 @@ def _summary(a: Appraisal) -> AppraisalSummary:
             for q in questions
             if q.applies == "pending" or (q.applies == "yes" and q.answer is None)
         ),
+        created_by=a.created_by,
+        created_at=a.created_at,
+        updated_at=max(timestamps),
     )
 
 
@@ -218,6 +235,7 @@ def list_reports_route(project_id: Id, viewer: Viewer, ctx: Context) -> list[App
                 study_id=i.study_id,
                 study_label=_label(i),
                 title=i.title,
+                authors=i.authors,
                 year=i.year,
                 journal=i.journal,
                 appraisals=by_report.get(i.report_id, []),
@@ -263,6 +281,14 @@ def screen_route(project_id: Id, appraisal_id: Id, viewer: Viewer, ctx: Context)
                 "The report's full text is no longer the PDF this appraisal was made on."
             )
         layer = get_layer(tx, found.layer_id, artifacts=ctx.artifacts)
+        item = next(
+            (
+                i
+                for i in _reports(tx, ctx, project_id, viewer)
+                if i.report_id == appraisal.report_id
+            ),
+            None,
+        )
         return AppraisalScreen(
             appraisal=appraisal,
             layer=ReviewLayer.model_validate(
@@ -279,6 +305,8 @@ def screen_route(project_id: Id, appraisal_id: Id, viewer: Viewer, ctx: Context)
                 }
             ),
             mentions=list(mentions(layer, appraisal.instrument)),
+            authors=item.authors if item else (),
+            year=item.year if item else None,
         )
 
 

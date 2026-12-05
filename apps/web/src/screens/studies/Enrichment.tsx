@@ -18,7 +18,7 @@ import type {
 import { run as call } from "../../data/workbench.ts";
 import { formatDateTime } from "../../lib/format.ts";
 import { Button } from "../../ui/Button.tsx";
-import { failure } from "../../ui/Form.tsx";
+import { failure, Field, FormDialog, TextInput } from "../../ui/Form.tsx";
 
 import { Mark, VERDICTS, WAITS } from "../../ui/Status.tsx";
 import type { Term } from "../../ui/Status.tsx";
@@ -242,6 +242,7 @@ export function EnrichmentProblems({
   records,
   flags,
   onOpenRecord,
+  onCorrected,
 }: {
   run: EnrichmentRun;
   /** Every record of the corpus, to find the ones a source failed for. */
@@ -249,11 +250,15 @@ export function EnrichmentProblems({
   flags: ReadonlyMap<string, RecordFlag>;
   /** Selects a record and opens its enrichment. */
   onOpenRecord: (occurrenceId: string) => void;
+  /** Called after the lead corrects a record's identifiers. */
+  onCorrected?: () => void;
 }) {
   const { workbench } = useRouteContext({ from: "/p/$projectId" });
   const { project, me } = useProject();
-  const [note, setNote] = useState<string | null>(null);
+  const [retryNote, setRetryNote] = useState<string | null>(null);
+  const [correctionNote, setCorrectionNote] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
+  const [correcting, setCorrecting] = useState<Affected | null>(null);
   const affected = useFailedRecords(run, flags, records);
   const retry = async () => {
     setRetrying(true);
@@ -261,11 +266,11 @@ export function EnrichmentProblems({
       const plan = await call(
         workbench.retryFailedSources({ projectId: project.id, as: me.actor_id }),
       );
-      setNote(
+      setRetryNote(
         `Asking ${plan.sources.map(sourceName).join(" and ")} again. Retrieval shows the progress.`,
       );
     } catch (e) {
-      setNote(failure(e, "Kittum could not start the retry."));
+      setRetryNote(failure(e, "Kittum could not start the retry."));
     } finally {
       setRetrying(false);
     }
@@ -290,6 +295,8 @@ export function EnrichmentProblems({
             line={`${sourceName(s.source)} answered for another work. Check the record and correct its identifiers if they are wrong.`}
             records={affected?.get(s.source)}
             onOpenRecord={onOpenRecord}
+            onCorrect={(r) => setCorrecting(r)}
+            narrow
           />
         ))}
         {failed.map((s) => (
@@ -303,7 +310,7 @@ export function EnrichmentProblems({
           />
         ))}
       </ul>
-      {failed.length > 0 && !note ? (
+      {failed.length > 0 && !retryNote ? (
         <Button
           size="sm"
           className="mt-3"
@@ -313,10 +320,30 @@ export function EnrichmentProblems({
           Retry the failed {failed.length === 1 ? "source" : "sources"}
         </Button>
       ) : null}
-      {note ? (
+      {retryNote ? (
         <p className="mt-2 text-sm text-ink-2" data-testid="enrichment-retry" aria-live="polite">
-          {note}
+          {retryNote}
         </p>
+      ) : null}
+      {correctionNote ? (
+        <p
+          className="mt-2 text-sm text-ink-2"
+          data-testid="enrichment-corrected"
+          aria-live="polite"
+        >
+          {correctionNote}
+        </p>
+      ) : null}
+      {correcting ? (
+        <CorrectIdentifiersDialog
+          affected={correcting}
+          onClose={() => setCorrecting(null)}
+          onDone={(msg) => {
+            setCorrecting(null);
+            setCorrectionNote(msg);
+            onCorrected?.();
+          }}
+        />
       ) : null}
     </section>
   );
@@ -339,6 +366,9 @@ export interface RecordName {
   readonly title: string;
   /** The study's short name, "Free 2011", when the record has an author or a year. */
   readonly label: string | null;
+  readonly doi?: string | null;
+  readonly pmid?: string | null;
+  readonly pmcid?: string | null;
 }
 
 interface Affected extends RecordName {
@@ -348,8 +378,8 @@ interface Affected extends RecordName {
 // At most this many records are asked about to find the ones a source failed for.
 const LOOKUPS = 60;
 
-/** The records each failed source failed for, by source; null while Kittum looks. The run counts
- * failures per source only, so Kittum asks about the records the source did not answer for. */
+/** The records each failed source failed for, by source; null while Kittum looks. Uses per-record
+ * failures from `flags` directly when present, falling back to `recordEnrichment` lookups. */
 function useFailedRecords(
   run: EnrichmentRun | null,
   flags: ReadonlyMap<string, RecordFlag>,
@@ -365,7 +395,25 @@ function useFailedRecords(
   const failing = settled ? run.sources.filter((s) => s.failed > 0).map((s) => s.source) : [];
   const key = `${run?.id ?? ""}|${failing.join(",")}`;
 
+  // When the server returned per-record failures in `flags`, we have them in one call.
+  const fromFlags = (() => {
+    if (!failing.length) return null;
+    const bySource = new Map<string, Affected[]>();
+    let any = false;
+    for (const record of records) {
+      const flag = flags.get(record.id);
+      if (!flag?.failures?.length) continue;
+      for (const f of flag.failures) {
+        if (!failing.includes(f.source)) continue;
+        any = true;
+        bySource.set(f.source, [...(bySource.get(f.source) ?? []), { ...record, failure: f }]);
+      }
+    }
+    return any ? bySource : null;
+  })();
+
   useEffect(() => {
+    if (fromFlags) return;
     const sources = key.split("|")[1]?.split(",").filter(Boolean) ?? [];
     if (!sources.length) return;
     let live = true;
@@ -402,9 +450,20 @@ function useFailedRecords(
     return () => {
       live = false;
     };
-  }, [workbench, project.id, me.actor_id, key, flags, records]);
+  }, [workbench, project.id, me.actor_id, key, flags, records, fromFlags]);
 
-  return found?.key === key ? found.bySource : null;
+  return fromFlags ?? (found?.key === key ? found.bySource : null);
+}
+
+/** Summarizes what a source returned when it answered for another work. */
+function returnedSummary(f: SourceFailure): string | null {
+  const parts = [
+    f.returned_title ? `“${f.returned_title}”` : null,
+    f.returned_doi ? `DOI ${f.returned_doi}` : null,
+    f.returned_pmid ? `PMID ${f.returned_pmid}` : null,
+    f.returned_pmcid ?? null,
+  ].filter(Boolean);
+  return parts.length ? parts.join(" · ") : null;
 }
 
 function Problem({
@@ -413,15 +472,22 @@ function Problem({
   line,
   records,
   onOpenRecord,
+  onCorrect,
+  narrow,
 }: {
   term: Term;
   heading: string;
   line: string;
   records: ReadonlyArray<Affected> | undefined | null;
   onOpenRecord: (occurrenceId: string) => void;
+  onCorrect?: (affected: Affected) => void;
+  narrow?: boolean;
 }) {
   return (
-    <li>
+    <li
+      data-testid={narrow ? "wrong-match-card" : "enrichment-failure-card"}
+      className={narrow ? "max-w-[36rem]" : undefined}
+    >
       <h3 className="flex items-center gap-2 font-semibold">
         <Mark term={term} />
         {heading}
@@ -432,22 +498,123 @@ function Problem({
       ) : !records?.length ? (
         <p className="mt-1 text-ink-2">Kittum could not tell which records these were.</p>
       ) : (
-        <ul className="mt-1 grid gap-1" aria-label="Records to check">
-          {records.map((r) => (
-            <li key={r.id}>
-              <p className="leading-snug">
-                {r.label ? <span className="font-medium">{r.label}</span> : null}
-                {r.label ? " " : null}
-                {r.title}
-              </p>
-              <Button size="sm" kind="quiet" className="-ml-2.5" onClick={() => onOpenRecord(r.id)}>
-                Open the record
-              </Button>
-            </li>
-          ))}
+        <ul className="mt-1.5 grid gap-2" aria-label="Records to check">
+          {records.map((r) => {
+            const returned = returnedSummary(r.failure);
+            return (
+              <li key={r.id}>
+                <p className="leading-snug">
+                  {r.label ? <span className="font-medium">{r.label}</span> : null}
+                  {r.label ? " " : null}
+                  {r.title}
+                </p>
+                {returned ? (
+                  <p className="mt-0.5 text-xs text-ink-2" data-testid="wrong-match-returned">
+                    {sourceName(r.failure.source)} returned: {returned}
+                  </p>
+                ) : r.failure.kind === "other_work" && r.failure.reason ? (
+                  <p className="mt-0.5 text-xs text-ink-2" data-testid="wrong-match-returned">
+                    {sourceName(r.failure.source)} {r.failure.reason}
+                  </p>
+                ) : null}
+                <div className="mt-0.5 flex flex-wrap items-center gap-2">
+                  {onCorrect ? (
+                    <Button size="sm" kind="secondary" onClick={() => onCorrect(r)}>
+                      Correct identifiers
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    kind="quiet"
+                    className={onCorrect ? "" : "-ml-2.5"}
+                    onClick={() => onOpenRecord(r.id)}
+                  >
+                    Open the record
+                  </Button>
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
     </li>
+  );
+}
+
+function CorrectIdentifiersDialog({
+  affected,
+  onClose,
+  onDone,
+}: {
+  affected: Affected;
+  onClose: () => void;
+  onDone: (message: string) => void;
+}) {
+  const { workbench } = useRouteContext({ from: "/p/$projectId" });
+  const { project, me } = useProject();
+  const [doi, setDoi] = useState(affected.doi ?? "");
+  const [pmid, setPmid] = useState(affected.pmid ?? "");
+  const [pmcid, setPmcid] = useState(affected.pmcid ?? "");
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const returned = returnedSummary(affected.failure);
+
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await call(
+        workbench.correctRecordIdentifiers({
+          projectId: project.id,
+          as: me.actor_id,
+          occurrenceId: affected.id,
+          doi: doi.trim() || null,
+          pmid: pmid.trim() || null,
+          pmcid: pmcid.trim() || null,
+          reason: reason.trim(),
+        }),
+      );
+      onDone("Updated the record's identifiers and cleared the wrong match.");
+    } catch (e) {
+      setError(failure(e, "Kittum could not save the corrected identifiers."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <FormDialog
+      open
+      onOpenChange={(open) => !open && onClose()}
+      title="Correct identifiers"
+      description={
+        returned
+          ? `${affected.title} — ${sourceName(affected.failure.source)} returned ${returned}. Fix or clear the wrong identifier below.`
+          : `${affected.title} — fix or clear the wrong identifier below.`
+      }
+      submit="Save identifiers"
+      busy={busy}
+      error={error}
+      onSubmit={() => void submit()}
+    >
+      <Field label="DOI" hint="Leave empty to clear a wrong DOI.">
+        <TextInput value={doi} onChange={(e) => setDoi(e.currentTarget.value)} />
+      </Field>
+      <Field label="PMID" hint="Leave empty to clear a wrong PMID.">
+        <TextInput value={pmid} onChange={(e) => setPmid(e.currentTarget.value)} />
+      </Field>
+      <Field label="PMCID" hint="Leave empty to clear a wrong PMCID.">
+        <TextInput value={pmcid} onChange={(e) => setPmcid(e.currentTarget.value)} />
+      </Field>
+      <Field label="Reason" hint="Optional. Recorded in the ledger.">
+        <TextInput
+          value={reason}
+          onChange={(e) => setReason(e.currentTarget.value)}
+          placeholder="For example, export had a typo in the DOI"
+        />
+      </Field>
+    </FormDialog>
   );
 }
 

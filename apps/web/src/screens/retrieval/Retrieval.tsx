@@ -18,6 +18,7 @@ import type {
   OpenAccessRun,
   ReportRetrieval,
   RetrievalItem,
+  RetrievalStatus,
   RetryPreview,
 } from "../../data/schema.ts";
 import { run } from "../../data/workbench.ts";
@@ -168,12 +169,14 @@ export function RetrievalScreen() {
     [openAccess],
   );
   const tried = useMemo(() => {
-    const at = openAccess ? (openAccess.finished_at ?? openAccess.requested_at) : null;
+    const fallback = openAccess ? (openAccess.finished_at ?? openAccess.requested_at) : null;
     return new Map<string, Tried>([
-      ...(openAccess?.earlier ?? []).map((r) => [r.report_id, { at: null }] as const),
+      ...(openAccess?.earlier ?? []).map(
+        (r) => [r.report_id, { at: r.last_attempted_at ?? null }] as const,
+      ),
       ...(openAccess?.reports ?? [])
         .filter((r) => r.outcome)
-        .map((r) => [r.report_id, { at }] as const),
+        .map((r) => [r.report_id, { at: r.last_attempted_at ?? fallback }] as const),
     ]);
   }, [openAccess]);
 
@@ -193,10 +196,26 @@ export function RetrievalScreen() {
 
   const fetchOpenAccess = () =>
     act(async () => {
-      setOpenAccess(await run(workbench.startOpenAccess(caller)));
+      const reportIds = missing.map((m) => m.report_id);
+      setOpenAccess(
+        await run(
+          workbench.startOpenAccess({
+            ...caller,
+            ...(reportIds.length > 0 ? { reportIds } : {}),
+          }),
+        ),
+      );
       setAll(false);
       return null;
     }, "Kittum could not start fetching.");
+
+  const updateStatus = (item: RetrievalItem, status: RetrievalStatus | null) =>
+    act(async () => {
+      await run(workbench.setRetrievalStatus({ ...caller, reportId: item.report_id, status }));
+      return status
+        ? `Marked "${item.title}" as ${status}.`
+        : `Cleared the retrieval status for "${item.title}".`;
+    }, "Kittum could not update the retrieval status.");
 
   const retry = () =>
     act(async () => {
@@ -223,7 +242,6 @@ export function RetrievalScreen() {
     ];
   }, [pool, view, byReport]);
   const current = shown.length ? shown[Math.min(selected, shown.length - 1)] : undefined;
-  const retrieved = pool.filter((i) => i.full_text).length;
   const viewCounts: Record<View, number> = {
     articles: 0,
     registry: 0,
@@ -335,6 +353,8 @@ export function RetrievalScreen() {
   const which = screened && !all ? "reports sought" : plural(labels.report).toLowerCase();
   const skipped = openAccess?.skipped ?? [];
 
+  const reconciledCounts = `${pool.length} ${screened && !all ? "sought" : plural(labels.report).toLowerCase()} = ${viewCounts.has} with PDF + ${viewCounts.articles} without + ${viewCounts.registry} registry ${viewCounts.registry === 1 ? "record" : "records"}`;
+
   return (
     <Page
       kind="data"
@@ -352,7 +372,7 @@ export function RetrievalScreen() {
                   : undefined
               }
             >
-              {`${retrieved} of ${pool.length} ${which} have a PDF`}
+              {reconciledCounts}
             </span>
             {screened ? null : (
               <>
@@ -377,10 +397,12 @@ export function RetrievalScreen() {
           <Button
             kind="primary"
             keys={["o"]}
-            disabled={!canFetch}
+            disabled={!canFetch || missing.length === 0}
             onClick={() => void fetchOpenAccess()}
           >
-            {runActive(openAccess) ? "Fetching open-access PDFs" : "Fetch open-access PDFs"}
+            {runActive(openAccess)
+              ? "Fetching open-access PDFs"
+              : `Fetch open-access PDFs (${missing.length})`}
           </Button>
           <Help text="Fetch tries every report sought without a PDF, the new ones and those that failed before: Europe PMC, PubMed Central, Unpaywall, OpenAlex, the publisher, medRxiv and bioRxiv, arXiv, Semantic Scholar, and CORE, in that order." />
           <p className="text-sm text-ink-2">
@@ -511,7 +533,7 @@ export function RetrievalScreen() {
               {shown.length > 1 ? <KeyHint keys={["j", "k"]}>Move between reports</KeyHint> : null}
               {screened && missing.length > 0 ? (
                 <Button size="sm" keys={["e"]} onClick={() => setExporting(true)}>
-                  Export the reports without a PDF
+                  {`Export ${count("report", missing.length)} without a PDF`}
                 </Button>
               ) : null}
             </span>
@@ -610,6 +632,7 @@ export function RetrievalScreen() {
                   onSelect={() => setSelected(index)}
                   onUpload={() => upload(item)}
                   onHistory={() => toggleHistory(item.item_ref)}
+                  onStatus={(status) => void updateStatus(item, status)}
                 />
               ))}
             </div>
@@ -882,6 +905,7 @@ function History({
               <th>Source</th>
               <th>Address</th>
               <th>Result</th>
+              <th>Date</th>
               <th>Licence</th>
             </tr>
           </thead>
@@ -909,6 +933,13 @@ function History({
                   title={[a.check, a.message, a.error].filter(Boolean).join(" ") || undefined}
                 >
                   {(ATTEMPT[a.outcome] ?? (() => a.outcome))(a)}
+                </td>
+                <td
+                  className="w-28 py-1 text-right text-ink-2 tabular-nums"
+                  data-testid="attempt-date"
+                  title={a.attempted_at ? formatDateTime(a.attempted_at) : undefined}
+                >
+                  {a.attempted_at ? formatDate(a.attempted_at) : ""}
                 </td>
                 <td className="w-40 py-1 text-right">
                   {a.kind === "lookup"
@@ -940,6 +971,8 @@ function History({
 // Not tried yet (or waiting its turn): the empty circle. Tried and failed: it waits for a person
 // to upload the PDF, so the amber mark, with the reason in words beside it.
 const NO_PDF: Term = { ...NOT_DONE, label: "No PDF" };
+const REQUESTED: Term = { ...WAITS, label: "Requested" };
+const UNAVAILABLE: Term = { ...NOT_DONE, label: "Unavailable" };
 const OPEN_ACCESS_FAILED: Term = { ...WAITS, label: "Open access failed: upload the PDF" };
 const REGISTRY_ENTRY: Term = { ...NOT_DONE, label: "Registry record, no article yet" };
 
@@ -948,31 +981,62 @@ function FullTextState({
   item,
   retrieval,
   brief,
+  onStatus,
 }: {
   item: RetrievalItem;
   retrieval: ReportRetrieval | undefined;
   /** In a tab that already says the state (Article PDF needed, Registry only): only the reason. */
   brief: boolean;
+  onStatus: (status: RetrievalStatus | null) => void;
 }) {
   const registry = !item.full_text && isRegistryOnly(item);
+  const manual = item.full_text ? null : (item.retrieval_status ?? null);
   const reason = item.full_text || registry ? null : missingReason(retrieval);
   const term = item.full_text
     ? ACCEPTED
-    : registry
-      ? REGISTRY_ENTRY
-      : retrieval?.outcome
-        ? OPEN_ACCESS_FAILED
-        : NO_PDF;
+    : manual
+      ? manual.status === "requested"
+        ? REQUESTED
+        : UNAVAILABLE
+      : registry
+        ? REGISTRY_ENTRY
+        : retrieval?.outcome
+          ? OPEN_ACCESS_FAILED
+          : NO_PDF;
+  const manualControl =
+    !item.full_text && !registry ? (
+      <select
+        aria-label={`Retrieval status for ${item.title}`}
+        value={manual?.status ?? ""}
+        onClick={(e) => e.stopPropagation()}
+        onChange={(e) => {
+          const val = e.currentTarget.value;
+          onStatus(val === "requested" || val === "unavailable" ? val : null);
+        }}
+        className="mt-1 block rounded-[3px] border border-rule bg-sheet px-1.5 py-0.5 text-xs text-ink-2 hover:border-rule-strong hover:text-ink"
+      >
+        <option value="">Status: none</option>
+        <option value="requested">Requested</option>
+        <option value="unavailable">Unavailable</option>
+      </select>
+    ) : null;
   if (brief && !item.full_text) {
     return (
       <div className="flex min-w-0 items-start gap-2 text-sm">
         <span className="mt-0.5">
           <Mark term={term} />
         </span>
-        <p data-testid="full-text-status" className="min-w-0 text-ink-2">
-          <span className="sr-only">{`${term.label}: `}</span>
-          {reason ? reason.text : "No article yet"}
-        </p>
+        <div className="min-w-0">
+          <p data-testid="full-text-status" className="min-w-0 text-ink-2">
+            <span className="sr-only">{`${term.label}: `}</span>
+            {manual
+              ? `${manual.status === "requested" ? "Requested" : "Unavailable"} (${formatDate(manual.recorded_at)})`
+              : reason
+                ? reason.text
+                : "No article yet"}
+          </p>
+          {manualControl}
+        </div>
       </div>
     );
   }
@@ -998,13 +1062,16 @@ function FullTextState({
                   : ""}
               </span>
             </>
+          ) : manual ? (
+            `${manual.status === "requested" ? "Requested" : "Unavailable"} (${formatDate(manual.recorded_at)})`
           ) : registry ? (
             "Registry record, no article yet"
           ) : (
             "No PDF"
           )}
         </p>
-        {reason ? <p className="text-ink-2">{reason.text}</p> : null}
+        {!manual && reason ? <p className="text-ink-2">{reason.text}</p> : null}
+        {manualControl}
       </div>
     </div>
   );
@@ -1041,10 +1108,11 @@ function CitationLine({
   /** The study's name from the corpus ("López-Durán 2025"), where it names the authors. */
   study: string | undefined;
 }) {
-  const name = study ?? studyLabel(citation?.authors, item.year) ?? null;
-  // The journal without its subtitle ("Nicotine & tobacco research : official journal of …").
+  const authors = item.authors?.length ? item.authors : citation?.authors;
+  const name = study ?? studyLabel(authors, item.year) ?? null;
+  // The journal without its subtitle, kept in its original case.
   const journal = item.journal?.split(/\s+:\s+/)[0]?.trim() || null;
-  const pmid = citation?.pmid ?? null;
+  const pmid = item.pmid ?? citation?.pmid ?? null;
   const parts: ReactNode[] = [
     name ? (
       <span key="name" className="text-ink">
@@ -1052,7 +1120,7 @@ function CitationLine({
       </span>
     ) : null,
     journal || (!name && item.year) ? (
-      <span key="journal" title={item.journal ?? undefined}>
+      <span key="journal" data-testid="retrieval-journal" title={item.journal ?? undefined}>
         {[journal, name ? null : item.year].filter(Boolean).join(" ")}
       </span>
     ) : null,
@@ -1108,6 +1176,7 @@ function Row({
   onSelect,
   onUpload,
   onHistory,
+  onStatus,
 }: {
   item: RetrievalItem;
   citation: MissingReport | undefined;
@@ -1123,6 +1192,7 @@ function Row({
   onSelect: () => void;
   onUpload: () => void;
   onHistory: () => void;
+  onStatus: (status: RetrievalStatus | null) => void;
 }) {
   const { scopeLabel } = useProject();
   const registry = !item.full_text && isRegistryOnly(item);
@@ -1166,7 +1236,7 @@ function Row({
             )}
           </p>
         ) : null}
-        <FullTextState item={item} retrieval={retrieval} brief={brief} />
+        <FullTextState item={item} retrieval={retrieval} brief={brief} onStatus={onStatus} />
         <p
           className="text-sm text-ink-2 tabular-nums"
           data-testid="last-tried"
@@ -1186,19 +1256,21 @@ function Row({
             </>
           )}
         </p>
-        <div className="flex items-center justify-end gap-1.5">
-          {item.full_text ? null : (
-            <Button
-              size="sm"
-              kind={registry ? "quiet" : "secondary"}
-              keys={selected ? ["u"] : []}
-              onClick={onUpload}
-            >
-              Upload PDF
-            </Button>
-          )}
-          {/* The History slot keeps its width on every row, so the Upload buttons line up. */}
-          <span className="flex w-[9.5rem] flex-none justify-start">
+        {/* Fixed two-slot action grid so Upload PDF starts at the same x position on every row. */}
+        <div className="grid grid-cols-[8.75rem_7.75rem] items-center gap-x-2">
+          <span className="flex justify-start">
+            {item.full_text ? null : (
+              <Button
+                size="sm"
+                kind={registry ? "quiet" : "secondary"}
+                keys={selected ? ["u"] : []}
+                onClick={onUpload}
+              >
+                Upload PDF
+              </Button>
+            )}
+          </span>
+          <span className="flex justify-start">
             {retrieval ? (
               <Button
                 kind="quiet"

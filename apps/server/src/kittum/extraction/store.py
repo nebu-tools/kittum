@@ -80,6 +80,8 @@ class ReportInfo(Record):
 
     study_label: str = ""
     title: str = ""
+    authors: tuple[str, ...] = ()
+    year: int | None = None
     citation: str = ""
     licence: str = ""
 

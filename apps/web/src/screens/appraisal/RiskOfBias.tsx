@@ -21,7 +21,8 @@ import { Button } from "../../ui/Button.tsx";
 import { EmptyState } from "../../ui/Empty.tsx";
 import { failure, Field, FormDialog, TextInput } from "../../ui/Form.tsx";
 import { Key, KeyHint } from "../../ui/Key.tsx";
-import { formatDateTime } from "../../lib/format.ts";
+import { formatDate, formatDateTime } from "../../lib/format.ts";
+import { studyLabel } from "../../lib/labels.ts";
 import { useKeys } from "../../ui/keys.ts";
 import { Page } from "../../ui/Page.tsx";
 import { Panel } from "../../ui/Panel.tsx";
@@ -77,27 +78,14 @@ const ROB2_DOMAINS: ReadonlyArray<{ readonly id: string; readonly title: string 
   { id: "D4", title: "Bias in measurement of the outcome" },
   { id: "D5", title: "Bias in selection of the reported result" },
 ];
-/** Two words per RoB 2 domain, for the column heads. */
-const DOMAIN_WORDS: Record<string, string> = {
-  D1: "Randomization",
-  D2: "Deviations",
-  D3: "Missing data",
-  D4: "Measurement",
-  D5: "Reporting",
-};
-/** "Randomization process" for "Bias arising from the randomization process". */
-const domainName = (title: string) => {
-  const short = title.replace(/^Bias (arising from|due to|in) (the )?/i, "");
-  return short.charAt(0).toUpperCase() + short.slice(1);
-};
 
 /** Not done, in the shared glyph set: an open circle. */
 const NOT_JUDGED: Term = { ...NOT_DONE, label: "Not judged yet" };
 const NOT_STARTED: Term = { ...NOT_DONE, label: "Not started" };
 const IN_PROGRESS: Term = { ...NOT_DONE, label: "In progress" };
-
-/** Result, five domains, overall, action. */
-const COLUMNS = "grid grid-cols-[minmax(0,1fr)_repeat(5,6.5rem)_13rem_11rem] items-center gap-x-3";
+/** Result, five domains with full RoB 2 names, overall, action. */
+const COLUMNS =
+  "grid grid-cols-[minmax(0,1fr)_repeat(5,minmax(7.5rem,9rem))_11rem_9rem] items-center gap-x-3";
 
 function AppraisalList({ onOpen }: { onOpen: (appraisalId: string) => void }) {
   const { workbench } = useRouteContext({ from: "/p/$projectId" });
@@ -230,6 +218,10 @@ function AppraisalList({ onOpen }: { onOpen: (appraisalId: string) => void }) {
 
   // Where each report's rows start in the list j and k move through.
   const starts = (reports ?? []).map((r) => rows.findIndex((x) => x.report === r));
+  const people = useMemo(
+    () => new Map(project.members.map((m) => [m.actor_id, m.display_name])),
+    [project.members],
+  );
   return (
     <>
       <Page kind="data" title="Risk of bias" summary={summary}>
@@ -244,22 +236,21 @@ function AppraisalList({ onOpen }: { onOpen: (appraisalId: string) => void }) {
           )
         ) : (
           <div>
-            <Panel className="pt-1">
+            <Panel className="pt-1" testId="rob-sheet">
               <div
-                className={`${COLUMNS} border-b border-rule-strong pr-4 pb-2 pl-8 text-xs font-medium text-ink-2`}
+                className={`${COLUMNS} items-end border-b border-rule-strong pr-4 pb-2 pl-8 text-xs font-medium text-ink-2`}
                 aria-hidden="true"
+                data-testid="rob-domain-headers"
               >
                 <span>Result</span>
                 {domains.map((d) => (
                   <span
                     key={d.id}
-                    className="text-center leading-tight"
+                    className="text-center leading-snug"
                     title={`${d.id}: ${d.title}`}
                   >
-                    <span className="block text-ink">{d.id}</span>
-                    <span className="block font-normal">
-                      {DOMAIN_WORDS[d.id] ?? domainName(d.title)}
-                    </span>
+                    <span className="block font-semibold text-ink">{d.id}</span>
+                    <span className="block font-normal">{d.title}</span>
                   </span>
                 ))}
                 <span>Overall</span>
@@ -270,8 +261,9 @@ function AppraisalList({ onOpen }: { onOpen: (appraisalId: string) => void }) {
                   const own = rows.filter((r) => r.report === report);
                   const first = starts[n] ?? 0;
                   const holdsSelection = selected >= first && selected < first + own.length;
-                  const name = studyName(names, report.report_id, report.title);
-                  const known = name !== report.title;
+                  const fromReport = studyLabel(report.authors, report.year);
+                  const name = fromReport ?? studyName(names, report.report_id, report.title);
+                  const known = fromReport !== null || name !== report.title;
                   const meta = [
                     known ? name : null,
                     journalName(report.journal),
@@ -308,6 +300,7 @@ function AppraisalList({ onOpen }: { onOpen: (appraisalId: string) => void }) {
                                   : `pending-${report.report_id}`
                               }
                               row={r}
+                              people={people}
                               current={rows.length > 1 && at === selected}
                               onActivate={() => {
                                 setSelected(at);
@@ -336,15 +329,15 @@ function AppraisalList({ onOpen }: { onOpen: (appraisalId: string) => void }) {
                   );
                 })}
               </ol>
+              <div className="mt-3 flex flex-wrap items-center gap-x-8 gap-y-2 border-t border-rule pt-3 pr-4 pl-8">
+                <Legend />
+                {rows.length > 1 ? (
+                  <span className="text-sm">
+                    <KeyHint keys={["j", "k"]}>Move between results</KeyHint>
+                  </span>
+                ) : null}
+              </div>
             </Panel>
-            <div className="mt-4 flex flex-wrap items-center gap-x-8 gap-y-2 px-1">
-              <Legend />
-              {rows.length > 1 ? (
-                <span className="text-sm">
-                  <KeyHint keys={["j", "k"]}>Move between results</KeyHint>
-                </span>
-              ) : null}
-            </div>
           </div>
         )}
       </Page>
@@ -379,10 +372,12 @@ function Legend() {
 
 function ListRow({
   row: r,
+  people,
   current,
   onActivate,
 }: {
   row: Row;
+  people: ReadonlyMap<string, string>;
   current: boolean;
   onActivate: () => void;
 }) {
@@ -416,6 +411,8 @@ function ListRow({
     );
   }
   const a = r.appraisal;
+  const appraiser = people.get(a.created_by) ?? "Reviewer";
+  const date = a.updated_at ?? a.created_at;
   return (
     <li
       aria-current={current || undefined}
@@ -423,9 +420,18 @@ function ListRow({
       onClick={onActivate}
       className={`${COLUMNS} cursor-pointer border-b border-rule py-2.5 pr-4 pl-8 text-md ${mark}`}
     >
-      <span className="truncate font-medium" title={a.result}>
-        {a.result}
-      </span>
+      <div className="min-w-0">
+        <span className="block truncate font-medium" title={a.result}>
+          {a.result}
+        </span>
+        <span
+          className="block truncate text-xs text-ink-2"
+          data-testid="rob-appraiser"
+          title={formatDateTime(date)}
+        >
+          {appraiser} · {formatDate(date)}
+        </span>
+      </div>
       {a.domains.map((d) => (
         <span
           key={d.id}
@@ -433,7 +439,7 @@ function ListRow({
         >
           <Mark
             term={d.judgement ? JUDGEMENTS[d.judgement] : NOT_JUDGED}
-            title={`${d.id} ${domainName(d.title)}: ${d.judgement ? JUDGEMENTS[d.judgement].label : "not judged yet"}${d.overridden ? ", judged by the reviewer" : ""}`}
+            title={`${d.id} ${d.title}: ${d.judgement ? JUDGEMENTS[d.judgement].label : "not judged yet"}${d.overridden ? ", judged by the reviewer" : ""}`}
           />
         </span>
       ))}
@@ -821,7 +827,9 @@ function AppraisalView({ screen, onBack }: { screen: Screen; onBack: () => void 
     if (at >= 0) setActive(at);
   };
   const names = useStudyNames();
-  const name = studyName(names, appraisal.report_id, appraisal.report_title);
+  const name =
+    studyLabel(screen.authors, screen.year) ??
+    studyName(names, appraisal.report_id, appraisal.report_title);
   const people = new Map(project.members.map((m) => [m.actor_id, m.display_name]));
   const answeredAt = questions
     .map((q) => q.answered_at)
@@ -830,19 +838,22 @@ function AppraisalView({ screen, onBack }: { screen: Screen; onBack: () => void 
     .at(-1);
   const yours = appraisal.domains.filter((d) => d.override && d.judgement);
   // Evidence from the title block or the references only: it names the design, not how the
-  // trial carried it out. Offer the best mention from the body instead.
-  const questionMentions = question ? (mentions.get(question.id) ?? []) : [];
-  const startOf = (key: string) =>
-    questionMentions.find((m) => m.id === key)?.start ??
-    Number(/^selection-(\d+)-/.exec(key)?.[1] ?? Number.NaN);
-  const weakOnly =
-    evidence.length > 0 &&
-    evidence.every((e) => {
-      const start = startOf(e.key);
+  // trial carried it out. Check per question so answer chips can mark title-only evidence too.
+  const isWeakQuestion = (qId: string) => {
+    const ev = stateOf(qId).evidence;
+    if (ev.length === 0) return false;
+    const qMentions = mentions.get(qId) ?? [];
+    return ev.every((e) => {
+      const start =
+        qMentions.find((m) => m.id === e.key)?.start ??
+        Number(/^selection-(\d+)-/.exec(e.key)?.[1] ?? Number.NaN);
       if (Number.isNaN(start)) return false;
       const section = sectionAt(headings, start);
       return section === "front" || section === "references";
     });
+  };
+  const questionMentions = question ? (mentions.get(question.id) ?? []) : [];
+  const weakOnly = question ? isWeakQuestion(question.id) : false;
   const adoptedKeys = new Set(evidence.map((e) => e.key));
   const better = weakOnly
     ? questionMentions.findIndex((m) => {
@@ -888,7 +899,10 @@ function AppraisalView({ screen, onBack }: { screen: Screen; onBack: () => void 
         className="my-3 mr-3 flex min-h-0 flex-col overflow-hidden rounded-[6px] bg-raised shadow-raised"
         aria-label="Signalling questions"
       >
-        <header className="px-5 pt-3 pb-2">
+        <header
+          className="shrink-0 border-b border-rule bg-raised px-5 pt-3 pb-2.5"
+          data-testid="rob-result-header"
+        >
           <div className="flex items-center gap-3">
             <Button size="sm" kind="quiet" keys={["Escape"]} onClick={onBack} className="-ml-2.5">
               All appraisals
@@ -937,211 +951,212 @@ function AppraisalView({ screen, onBack }: { screen: Screen; onBack: () => void 
             </p>
           ) : null}
         </header>
-        <ol className="py-1" data-testid="rob-domains" aria-label="Domains">
-          {appraisal.domains.map((d) => {
-            const open = d.id === domain?.id;
-            const applicable = d.questions.filter((q) => q.applies !== "no");
-            const done = applicable.filter((q) => q.answer).length;
-            return (
-              <li
-                key={d.id}
-                data-testid="rob-domain"
-                aria-current={open || undefined}
-                className={`grid grid-cols-[2rem_minmax(0,1fr)_auto] items-start gap-x-2 px-5 py-1.5 ${open ? "bg-petrol-wash/50 shadow-[inset_3px_0_0_var(--petrol)]" : ""}`}
-              >
-                <button
-                  type="button"
-                  className="pt-0.5 text-left text-sm font-semibold"
-                  onClick={() => d.questions[0] && goTo(d.questions[0].id)}
+        <div className="min-h-0 flex-1 overflow-y-auto" data-testid="rob-scroll-body">
+          <ol className="py-1" data-testid="rob-domains" aria-label="Domains">
+            {appraisal.domains.map((d) => {
+              const open = d.id === domain?.id;
+              const applicable = d.questions.filter((q) => q.applies !== "no");
+              const done = applicable.filter((q) => q.answer).length;
+              return (
+                <li
+                  key={d.id}
+                  data-testid="rob-domain"
+                  aria-current={open || undefined}
+                  className={`grid grid-cols-[2rem_minmax(0,1fr)_auto] items-start gap-x-2 px-5 py-1.5 ${open ? "bg-petrol-wash/50 shadow-[inset_3px_0_0_var(--petrol)]" : ""}`}
                 >
-                  {d.id}
-                </button>
-                <div className="min-w-0">
-                  <p className="truncate text-sm" title={d.title}>
-                    {domainName(d.title)}
-                    <span className="ml-2 text-ink-2">
-                      {done} of {applicable.length} answered
-                    </span>
-                  </p>
-                  {open ? (
-                    <div className="mt-1 flex flex-wrap gap-1">
-                      {d.questions.map((q) => (
-                        <QuestionChip
-                          key={q.id}
-                          question={q}
-                          current={q.id === question?.id}
-                          onClick={() => goTo(q.id)}
-                        />
-                      ))}
-                    </div>
+                  <button
+                    type="button"
+                    className="pt-0.5 text-left text-sm font-semibold"
+                    onClick={() => d.questions[0] && goTo(d.questions[0].id)}
+                  >
+                    {d.id}
+                  </button>
+                  <div className="min-w-0">
+                    <p className="text-sm leading-snug" title={d.title}>
+                      {d.title}
+                      <span className="ml-2 whitespace-nowrap text-ink-2">
+                        {done} of {applicable.length} answered
+                      </span>
+                    </p>
+                    {open ? (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {d.questions.map((q) => (
+                          <QuestionChip
+                            key={q.id}
+                            question={q}
+                            current={q.id === question?.id}
+                            weak={isWeakQuestion(q.id)}
+                            onClick={() => goTo(q.id)}
+                          />
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                  <span className="pt-0.5 text-sm" data-testid={`rob-${d.id}`}>
+                    <Judged
+                      judgement={d.judgement}
+                      proposed={d.proposed}
+                      reason={d.override?.reason ?? null}
+                    />
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+          {question && domain ? (
+            <section
+              key={question.id}
+              className="px-5 pt-5 pb-4"
+              data-testid="rob-question"
+              data-applies={question.applies}
+              aria-current="true"
+              aria-label={`Question ${question.id}`}
+            >
+              <p className="text-sm text-ink-2">
+                {domain.id}: {domain.title}, question {question.id}
+              </p>
+              <h2 className="mt-1 text-md">{question.text}</h2>
+              {question.applies === "yes" ? (
+                <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Answers">
+                  {ANSWERS.map(([a, , long], i) => {
+                    const chosen = question.answer === a;
+                    const offered = question.options.includes(a);
+                    return (
+                      <button
+                        key={a}
+                        type="button"
+                        disabled={!offered}
+                        aria-pressed={chosen}
+                        onClick={() => {
+                          if (!busy && !adopting) answer(i);
+                        }}
+                        title={
+                          chosen && weakOnly
+                            ? "Chosen, but the only evidence is from the title"
+                            : offered
+                              ? undefined
+                              : "RoB 2 offers no such answer here"
+                        }
+                        className={`inline-flex h-8 items-center gap-1.5 rounded-[4px] border px-2.5 text-sm disabled:cursor-not-allowed disabled:line-through disabled:opacity-45 ${
+                          chosen
+                            ? "border-petrol bg-petrol font-medium text-petrol-ink"
+                            : "border-rule-strong bg-sheet text-ink hover:bg-sheet-2"
+                        }`}
+                      >
+                        <Key k={String(i + 1)} className="key-on-button" />
+                        {long}
+                      </button>
+                    );
+                  })}
+                  {weakOnly && question.answer ? (
+                    <p className="mt-1 basis-full text-sm" data-testid="rob-weak-answer">
+                      <Status term={WAITS}>{weakNote}</Status>
+                    </p>
                   ) : null}
                 </div>
-                <span className="pt-0.5 text-sm" data-testid={`rob-${d.id}`}>
-                  <Judged
-                    judgement={d.judgement}
-                    proposed={d.proposed}
-                    reason={d.override?.reason ?? null}
-                  />
-                </span>
-              </li>
-            );
-          })}
-        </ol>
-        {question && domain ? (
-          <section
-            key={question.id}
-            className="min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-4"
-            data-testid="rob-question"
-            data-applies={question.applies}
-            aria-current="true"
-            aria-label={`Question ${question.id}`}
-          >
-            <p className="text-sm text-ink-2">
-              {domain.id} {domainName(domain.title)}, question {question.id}
-            </p>
-            <h2 className="mt-1 text-md">{question.text}</h2>
-            {question.applies === "yes" ? (
-              <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Answers">
-                {ANSWERS.map(([a, , long], i) => {
-                  const chosen = question.answer === a;
-                  const offered = question.options.includes(a);
-                  return (
-                    <button
-                      key={a}
-                      type="button"
-                      disabled={!offered}
-                      aria-pressed={chosen}
-                      onClick={() => {
-                        if (!busy && !adopting) answer(i);
-                      }}
-                      title={
-                        chosen && weakOnly
-                          ? "Chosen, but the only evidence is from the title"
-                          : offered
-                            ? undefined
-                            : "RoB 2 offers no such answer here"
-                      }
-                      className={`inline-flex h-8 items-center gap-1.5 rounded-[4px] border px-2.5 text-sm disabled:cursor-not-allowed disabled:line-through disabled:opacity-45 ${
-                        chosen
-                          ? "border-petrol bg-petrol font-medium text-petrol-ink"
-                          : "border-rule-strong bg-sheet text-ink hover:bg-sheet-2"
-                      }`}
-                    >
-                      <Key k={String(i + 1)} className="key-on-button" />
-                      {long}
-                    </button>
-                  );
-                })}
-                {weakOnly && question.answer ? (
-                  <p className="mt-1 basis-full text-sm" data-testid="rob-weak-answer">
-                    <Status term={WAITS}>{weakNote}</Status>
-                  </p>
-                ) : null}
-              </div>
-            ) : (
-              <p className="mt-3 text-sm text-ink-2">
-                {question.applies === "no"
-                  ? "Does not apply given the answers above. RoB 2 counts it as NA."
-                  : `Answer ${question.condition?.questions.join(" and ") ?? "the questions above"} first: they decide whether this applies.`}
-              </p>
-            )}
-            <div className="mt-6" data-testid="rob-evidence">
-              <div className="flex items-center gap-3">
-                <h3 className="text-sm font-semibold">Evidence for {question.id}</h3>
-                {selection || (currentMention && !adoptedKeys.has(currentMention.id)) ? (
-                  <Button
-                    size="sm"
-                    keys={["Enter"]}
-                    className="ml-auto"
-                    disabled={adopting}
-                    onClick={() => void adopt()}
-                  >
-                    {selection
-                      ? "Attach the selected passage"
-                      : `Adopt the p. ${currentMention?.boxes[0]?.page ?? "–"} mention`}
-                  </Button>
-                ) : null}
-              </div>
-              {evidence.length === 0 ? (
-                <p className="mt-1 text-sm text-ink-2">
-                  None yet. Adopt a mention below, or select a passage on the page.
-                </p>
               ) : (
-                <ul className="mt-1.5">
-                  {evidence.map((e) => (
-                    <li key={e.id} className="flex items-start gap-3 py-1.5">
-                      <span className="w-10 shrink-0 text-sm text-ink-2">
-                        p. {e.boxes[0]?.page ?? "–"}
-                      </span>
-                      <span className="min-w-0 flex-1 text-sm">
-                        &ldquo;{e.quote.replace(/\s+/g, " ")}&rdquo;
-                      </span>
-                      <Button size="sm" kind="quiet" onClick={() => remove(e.id)}>
-                        Remove
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
+                <p className="mt-3 text-sm text-ink-2">
+                  {question.applies === "no"
+                    ? "Does not apply given the answers above. RoB 2 counts it as NA."
+                    : `Answer ${question.condition?.questions.join(" and ") ?? "the questions above"} first: they decide whether this applies.`}
+                </p>
               )}
-              {weakOnly ? (
-                <div
-                  className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm"
-                  data-testid="rob-weak-evidence"
-                >
-                  {question.answer ? null : <Status term={WAITS}>{weakNote}</Status>}
-                  {betterMention && currentMention?.id === betterMention.id ? (
+              <div className="mt-6" data-testid="rob-evidence">
+                <div className="flex items-center gap-3">
+                  <h3 className="text-sm font-semibold">Evidence for {question.id}</h3>
+                  {selection || (currentMention && !adoptedKeys.has(currentMention.id)) ? (
                     <Button
                       size="sm"
-                      kind="primary"
+                      keys={["Enter"]}
+                      className="ml-auto"
                       disabled={adopting}
-                      onClick={() => void replaceWeak()}
+                      onClick={() => void adopt()}
                     >
-                      Use &ldquo;{passageName(betterMention)}&rdquo; instead of the title quote
-                    </Button>
-                  ) : betterMention ? (
-                    <Button size="sm" onClick={() => showMention(better)}>
-                      Show &ldquo;{passageName(betterMention)}&rdquo; on p.{" "}
-                      {betterMention.boxes[0]?.page ?? "–"}
+                      {selection
+                        ? "Attach the selected passage"
+                        : `Adopt the p. ${currentMention?.boxes[0]?.page ?? "–"} mention`}
                     </Button>
                   ) : null}
                 </div>
-              ) : null}
-            </div>
-            <h3
-              className="mt-6 text-sm font-semibold"
-              title="Methods passages first, then results; the title and the references last."
-            >
-              Where the report mentions it
-            </h3>
-            <Mentions
-              mentions={mentions.get(question.id) ?? []}
-              cursor={stateOf(question.id).cursor}
-              adopted={new Set(evidence.map((e) => e.key))}
-              selections={[]}
-              limit={3}
-              label="Mentions, methods first"
-              onSelect={showMention}
-              onAdopt={(index) => {
-                const mention = questionMentions[index];
-                if (!mention) return;
-                showMention(index);
-                void adopt(mention);
-              }}
-              footer={
-                <span className="flex items-center gap-1.5">
-                  <Button size="sm" kind="quiet" keys={[","]} onClick={() => jump(-1)}>
-                    Previous
-                  </Button>
-                  <Button size="sm" kind="quiet" keys={["."]} onClick={() => jump(1)}>
-                    Next
-                  </Button>
-                </span>
-              }
-            />
-          </section>
-        ) : (
-          <div className="flex-1" />
-        )}
+                {evidence.length === 0 ? (
+                  <p className="mt-1 text-sm text-ink-2">
+                    None yet. Adopt a mention below, or select a passage on the page.
+                  </p>
+                ) : (
+                  <ul className="mt-1.5">
+                    {evidence.map((e) => (
+                      <li key={e.id} className="flex items-start gap-3 py-1.5">
+                        <span className="w-10 shrink-0 text-sm text-ink-2">
+                          p. {e.boxes[0]?.page ?? "–"}
+                        </span>
+                        <span className="min-w-0 flex-1 text-sm">
+                          &ldquo;{e.quote.replace(/\s+/g, " ")}&rdquo;
+                        </span>
+                        <Button size="sm" kind="quiet" onClick={() => remove(e.id)}>
+                          Remove
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {weakOnly ? (
+                  <div
+                    className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm"
+                    data-testid="rob-weak-evidence"
+                  >
+                    {question.answer ? null : <Status term={WAITS}>{weakNote}</Status>}
+                    {betterMention && currentMention?.id === betterMention.id ? (
+                      <Button
+                        size="sm"
+                        kind="primary"
+                        disabled={adopting}
+                        onClick={() => void replaceWeak()}
+                      >
+                        Use &ldquo;{passageName(betterMention)}&rdquo; instead of the title quote
+                      </Button>
+                    ) : betterMention ? (
+                      <Button size="sm" onClick={() => showMention(better)}>
+                        Show &ldquo;{passageName(betterMention)}&rdquo; on p.{" "}
+                        {betterMention.boxes[0]?.page ?? "–"}
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+              <h3
+                className="mt-6 text-sm font-semibold"
+                title="Methods passages first, then results; the title and the references last."
+              >
+                Where the report mentions it
+              </h3>
+              <Mentions
+                mentions={mentions.get(question.id) ?? []}
+                cursor={stateOf(question.id).cursor}
+                adopted={new Set(evidence.map((e) => e.key))}
+                selections={[]}
+                limit={3}
+                label="Mentions, methods first"
+                onSelect={showMention}
+                onAdopt={(index) => {
+                  const mention = questionMentions[index];
+                  if (!mention) return;
+                  showMention(index);
+                  void adopt(mention);
+                }}
+                footer={
+                  <span className="flex items-center gap-1.5">
+                    <Button size="sm" kind="quiet" keys={[","]} onClick={() => jump(-1)}>
+                      Previous
+                    </Button>
+                    <Button size="sm" kind="quiet" keys={["."]} onClick={() => jump(1)}>
+                      Next
+                    </Button>
+                  </span>
+                }
+              />
+            </section>
+          ) : null}
+        </div>
         {overriding ? (
           <OverrideForm
             overriding={overriding}
@@ -1218,14 +1233,17 @@ const passageName = (mention: Anchor) => {
   return `${mention.quote.exact.replace(/\s+/g, " ")}${words.length ? joined : ""}`.trim();
 };
 
-/** A question in the stepper: its number and the answer given, or NA. */
+/** A question in the stepper: its number and the answer given, or NA. Marks title-only
+ * evidence so the reviewer sees weak evidence at a glance. */
 function QuestionChip({
   question: q,
   current,
+  weak,
   onClick,
 }: {
   question: AppraisalQuestion;
   current: boolean;
+  weak?: boolean;
   onClick: () => void;
 }) {
   // In words: "Yes", "No info"; RoB 2's codes (Y, NI) mean nothing to an occasional appraiser.
@@ -1238,17 +1256,22 @@ function QuestionChip({
           : LONG[q.answer]
         : "";
   const state = current
-    ? "border-petrol bg-petrol-wash text-ink"
-    : q.applies === "no"
-      ? "border-dashed border-rule-strong text-ink-2"
-      : q.answer
-        ? "border-rule-strong bg-sheet text-ink"
-        : "border-dashed border-rule-strong text-ink-2";
+    ? weak
+      ? "border-marker-edge bg-marker-soft text-ink"
+      : "border-petrol bg-petrol-wash text-ink"
+    : weak
+      ? "border-marker-edge bg-marker-soft/50 text-ink"
+      : q.applies === "no"
+        ? "border-dashed border-rule-strong text-ink-2"
+        : q.answer
+          ? "border-rule-strong bg-sheet text-ink"
+          : "border-dashed border-rule-strong text-ink-2";
   return (
     <button
       type="button"
       aria-current={current || undefined}
-      title={`${q.id} ${q.label}: ${q.applies === "no" ? "not applicable" : q.answer ? LONG[q.answer] : "not answered"}`}
+      data-weak={weak || undefined}
+      title={`${q.id} ${q.label}: ${q.applies === "no" ? "not applicable" : q.answer ? LONG[q.answer] : "not answered"}${weak ? " (title-only evidence)" : ""}`}
       onClick={onClick}
       className={`inline-flex h-6 items-center gap-1 rounded-[3px] border px-1.5 text-xs tabular-nums ${state}`}
     >
@@ -1256,6 +1279,15 @@ function QuestionChip({
       <span className="font-semibold" data-testid={`rob-answer-${q.id}`}>
         {answer}
       </span>
+      {weak ? (
+        <span
+          className="text-marker-edge font-semibold"
+          aria-label="Title-only evidence"
+          data-testid={`rob-weak-chip-${q.id}`}
+        >
+          !
+        </span>
+      ) : null}
     </button>
   );
 }

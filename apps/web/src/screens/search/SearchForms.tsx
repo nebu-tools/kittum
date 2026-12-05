@@ -103,6 +103,7 @@ export function ImportSearch({
           },
           data: await fileBytes(file),
           format,
+          fileName: file.name,
         }),
       );
       setSource("");

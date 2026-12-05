@@ -42,6 +42,7 @@ class IdentityRevision(Record):
     parent_id: Id | None = None
     event_seq: int = 0
     event_id: Id | None = None
+    created_at: datetime | None = None
 
 
 class CorpusRevision(Record):
@@ -94,6 +95,7 @@ class CorpusSearch(Record):
     kind: Literal["live_api", "file_import"]
     started_at: datetime
     retrieved_count: int
+    file_name: str | None = None
 
 
 type LinkedBy = Literal["confirmed", "merged_by_hand"]

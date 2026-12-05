@@ -514,7 +514,7 @@ def list_proposals(
 def latest_revision(tx: Tx, project_id: Id) -> IdentityRevision | None:
     """The project's newest identity revision, the one every new decision reads."""
     row = tx.execute(
-        "select id, project_id, parent_id, event_seq, event_id from identity_revision"
+        "select id, project_id, parent_id, event_seq, event_id, created_at from identity_revision"
         " where project_id = %s and finalized order by event_seq desc limit 1",
         (project_id,),
     ).fetchone()
@@ -551,7 +551,8 @@ def reports(tx: Tx, project_id: Id, revision_id: Id) -> list[CorpusReport]:
 def searches(tx: Tx, project_id: Id) -> list[CorpusSearch]:
     """The project's searches, oldest first, as the corpus view names them."""
     rows = tx.execute(
-        "select id, source, platform, kind, started_at, retrieved_count from search_execution"
+        "select id, source, platform, kind, started_at, retrieved_count, file_name"
+        " from search_execution"
         " where project_id = %s order by created_at, started_at",
         (project_id,),
     ).fetchall()

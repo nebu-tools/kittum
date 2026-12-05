@@ -121,6 +121,8 @@ class AttemptView(Record):
     """What the check against the record found, for a PDF."""
     found: int | None = None
     """Files a lookup named."""
+    attempted_at: datetime | None = None
+    """When this attempt was made."""
 
 
 class SkippedSource(Record):
@@ -141,6 +143,8 @@ class ReportRetrieval(Record):
     licence: str | None = None
     document_id: Id | None = None
     page_count: int | None = None
+    last_attempted_at: datetime | None = None
+    """When this report was last tried (in this run or an earlier one)."""
 
 
 class OpenAccessRun(Record):
@@ -305,10 +309,11 @@ def request_open_access(
     ledger: Ledger,
     queue: JobQueue,
     clock: Clock,
+    report_ids: list[Id] | None = None,
 ) -> OpenAccessRun:
-    """Queue the waterfall for every report sought for retrieval that has no usable full text. An
-    unfinished run is returned as it is; requests for one project take turns, so two at once cannot
-    queue two runs."""
+    """Queue the waterfall for every report sought for retrieval that has no usable full text
+    (or only the requested `report_ids` among them). An unfinished run is returned as it is;
+    requests for one project take turns, so two at once cannot queue two runs."""
     lock_project_runs(tx, project_id, OPEN_ACCESS_JOB)
     active = _active_run(tx, project_id)
     if active is not None:
@@ -324,6 +329,9 @@ def request_open_access(
         # take its place and leave the locations the retry finds untried.
         raise LifecycleError("A retry is still enriching. Kittum fetches its reports after that.")
     wanted = without_full_text(tx, project_id, screening)
+    if report_ids is not None:
+        selected = set(report_ids)
+        wanted = [r for r in wanted if r in selected]
     if not wanted:
         raise LifecycleError("every report sought for retrieval has its full text already")
     run_id = queue_retrieval(
@@ -339,7 +347,15 @@ def request_open_access(
     return open_access_run(tx, project_id, run_id)
 
 
-def _attempt(raw: dict[str, Any]) -> AttemptView:
+def _attempt(raw: dict[str, Any], *, fallback_at: datetime | None = None) -> AttemptView:
+    raw_at = raw.get("attempted_at")
+    attempted_at = (
+        datetime.fromisoformat(raw_at)
+        if isinstance(raw_at, str)
+        else raw_at
+        if isinstance(raw_at, datetime)
+        else fallback_at
+    )
     if raw.get("kind") == "lookup":
         return AttemptView(
             kind="lookup",
@@ -352,6 +368,7 @@ def _attempt(raw: dict[str, Any]) -> AttemptView:
             error=raw.get("error"),
             message=raw.get("message"),
             found=raw.get("found"),
+            attempted_at=attempted_at,
         )
     attempt = AcquisitionAttempt.model_validate(raw)
     return AttemptView(
@@ -364,6 +381,7 @@ def _attempt(raw: dict[str, Any]) -> AttemptView:
         error=attempt.error,
         check=attempt.check,
         message=attempt.message,
+        attempted_at=attempted_at,
     )
 
 
@@ -400,21 +418,33 @@ def open_access_run(tx: Tx, project_id: Id, run_id: Id) -> OpenAccessRun:
         finished_at=row["finished_at"],
         error=error,
         skipped=tuple(SkippedSource.model_validate(s) for s in row["skipped"]),
-        reports=tuple(_report(item, facts) for item in items),
+        reports=tuple(
+            _report(item, facts, run_at=row["finished_at"] or row["requested_at"]) for item in items
+        ),
     )
 
 
-def _report(item: dict[str, Any], facts: dict[Id, ReportFacts]) -> ReportRetrieval:
+def _report(
+    item: dict[str, Any],
+    facts: dict[Id, ReportFacts],
+    *,
+    run_at: datetime | None = None,
+) -> ReportRetrieval:
+    fallback = item.get("finished_at") or run_at
+    attempts = tuple(_attempt(a, fallback_at=fallback) for a in item["attempts"])
+    attempt_times = [a.attempted_at for a in attempts if a.attempted_at is not None]
+    last_at = max(attempt_times) if attempt_times else fallback
     return ReportRetrieval(
         report_id=item["report_id"],
         title=facts[item["report_id"]].title if item["report_id"] in facts else "",
         outcome=item["outcome"],
-        attempts=tuple(_attempt(a) for a in item["attempts"]),
+        attempts=attempts,
         carried=tuple(_attempt(a) for a in item["carried"]),
         source=item["source"],
         licence=item["licence"],
         document_id=item["document_id"],
         page_count=item["page_count"],
+        last_attempted_at=last_at,
     )
 
 
@@ -429,7 +459,8 @@ def latest_open_access_run(tx: Tx, project_id: Id) -> OpenAccessRun | None:
     latest = open_access_run(tx, project_id, row["id"])
     taken = [r.report_id for r in latest.reports]
     earlier = tx.execute(
-        "select distinct on (rr.report_id) rr.*, a.source, a.licence, a.document_id, d.page_count"
+        "select distinct on (rr.report_id) rr.*, r.requested_at as run_requested_at,"
+        " r.finished_at as run_finished_at, a.source, a.licence, a.document_id, d.page_count"
         " from retrieval_run_report rr join retrieval_run r on r.id = rr.run_id"
         " left join acquisition a on a.id = rr.acquisition_id"
         " left join document d on d.id = a.document_id"
@@ -438,17 +469,33 @@ def latest_open_access_run(tx: Tx, project_id: Id) -> OpenAccessRun | None:
         (project_id, taken),
     ).fetchall()
     facts = report_facts(tx, project_id)
-    return latest.model_copy(update={"earlier": tuple(_report(item, facts) for item in earlier)})
+    return latest.model_copy(
+        update={
+            "earlier": tuple(
+                _report(
+                    item,
+                    facts,
+                    run_at=item.get("run_finished_at") or item.get("run_requested_at"),
+                )
+                for item in earlier
+            )
+        }
+    )
 
 
 def report_attempts(tx: Tx, project_id: Id, report_id: Id) -> list[AttemptView]:
     """Every waterfall attempt for a report, over all runs, oldest first."""
     rows = tx.execute(
-        "select rr.attempts from retrieval_run_report rr join retrieval_run r on r.id = rr.run_id"
+        "select rr.attempts, rr.finished_at, r.requested_at from retrieval_run_report rr"
+        " join retrieval_run r on r.id = rr.run_id"
         " where r.project_id = %s and rr.report_id = %s order by r.requested_at, r.id",
         (project_id, report_id),
     ).fetchall()
-    return [_attempt(a) for r in rows for a in r["attempts"]]
+    return [
+        _attempt(a, fallback_at=r["finished_at"] or r["requested_at"])
+        for r in rows
+        for a in r["attempts"]
+    ]
 
 
 @dataclass(frozen=True)
@@ -697,6 +744,7 @@ class _Report:
                 "error": error.reason if error else None,
                 "message": error.message if error else None,
                 "found": len(added),
+                "attempted_at": self.ctx.clock.now().isoformat(),
             }
             self.ledger.append(
                 tx,
@@ -740,7 +788,13 @@ class _Report:
                 "update retrieval_run_report set attempts = attempts || %s, acquisition_id = %s"
                 " where run_id = %s and report_id = %s",
                 (
-                    Jsonb([a.model_dump(mode="json") for a in result.attempts]),
+                    Jsonb(
+                        [
+                            a.model_dump(mode="json")
+                            | {"attempted_at": self.ctx.clock.now().isoformat()}
+                            for a in result.attempts
+                        ]
+                    ),
                     result.acquisition.id if result.acquisition else None,
                     self.run["id"],
                     self.report_id,
