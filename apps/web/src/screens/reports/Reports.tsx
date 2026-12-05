@@ -30,7 +30,7 @@ import { Field, TextInput } from "../../ui/Form.tsx";
 import { Help } from "../../ui/Help.tsx";
 import { useKeys } from "../../ui/keys.ts";
 import { Page } from "../../ui/Page.tsx";
-import { JUDGEMENTS, Status, VERDICTS, WAITS } from "../../ui/Status.tsx";
+import { JUDGEMENTS, RECORDED, Status, VERDICTS, WAITS } from "../../ui/Status.tsx";
 import type { Term } from "../../ui/Status.tsx";
 import { LEAD_ONLY, useProject } from "../project.tsx";
 import { shortLabel } from "../screening/criteria.ts";
@@ -1170,6 +1170,10 @@ function BundleChecklist({
             <Status term={{ ...WAITS, label: "Open work" }}>Open: {open.join(", ")}</Status>
             <span className="mt-0.5 block pl-6 text-ink-2">Sealing now makes a draft bundle.</span>
           </>
+        ) : ledger && !ledger.ok ? (
+          <Status term={{ ...RECORDED, label: "Recorded as nothing open" }}>
+            Nothing open as recorded (ledger unverified)
+          </Status>
         ) : (
           <Status term={{ ...VERDICTS.met, label: "Nothing open" }}>
             Nothing open in the flow
@@ -1320,9 +1324,16 @@ function PrismaSection({
         </li>
         <li>
           {failing.length === 0 ? (
-            <Status term={{ ...VERDICTS.met, label: "Arithmetic checks pass" }}>
-              Arithmetic checks: {flow.checks.length} of {flow.checks.length} passed
-            </Status>
+            integrity && !integrity.verified ? (
+              <Status term={{ ...RECORDED, label: "Arithmetic checks recorded" }}>
+                Arithmetic checks: {flow.checks.length} of {flow.checks.length} pass on recorded
+                counts (unverified)
+              </Status>
+            ) : (
+              <Status term={{ ...VERDICTS.met, label: "Arithmetic checks pass" }}>
+                Arithmetic checks: {flow.checks.length} of {flow.checks.length} passed
+              </Status>
+            )
           ) : (
             <span
               title={failing.map((c) => `${c.name}: ${c.expected} against ${c.actual}`).join("; ")}
@@ -1338,6 +1349,10 @@ function PrismaSection({
           {open.length ? (
             <Status term={{ ...OPEN_MARK, label: "Still open" }}>
               Still open: {open.join(", ")}
+            </Status>
+          ) : integrity && !integrity.verified ? (
+            <Status term={{ ...RECORDED, label: "Recorded as nothing open" }}>
+              Nothing open as recorded (unverified)
             </Status>
           ) : (
             <Status term={{ ...VERDICTS.met, label: "Nothing open" }}>

@@ -1,7 +1,7 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { Menu } from "@base-ui/react/menu";
 import { createFileRoute, Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import type { Member, ProjectSummary, Role } from "../../../data/schema.ts";
 import { run } from "../../../data/workbench.ts";
@@ -12,7 +12,7 @@ import {
   rememberReviewer,
   ROLE_LABELS,
 } from "../../../screens/project.tsx";
-import type { ProjectState } from "../../../screens/project.tsx";
+import type { LedgerMarkState, ProjectState } from "../../../screens/project.tsx";
 import { Key } from "../../../ui/Key.tsx";
 import { Mark, VERDICTS } from "../../../ui/Status.tsx";
 import { useKeys } from "../../../ui/keys.ts";
@@ -135,7 +135,19 @@ function Layout({ state, onSwitch }: { state: ProjectState; onSwitch: () => void
   const groups = new Set(nav.map((n) => n.group)).size;
   const [chord, setChord] = useState(false);
   const [help, setHelp] = useState(false);
+  const [ledgerOverride, setLedgerOverride] = useState<LedgerMarkState | null>(null);
+  const [ledgerTick, setLedgerTick] = useState(0);
   const { theme, toggle } = useTheme();
+
+  const notifyLedger = useCallback((status?: LedgerMarkState) => {
+    if (status) setLedgerOverride(status);
+    else {
+      setLedgerOverride(null);
+      setLedgerTick((t) => t + 1);
+    }
+  }, []);
+
+  const contextState = useMemo(() => ({ ...state, notifyLedger }), [state, notifyLedger]);
 
   useKeys(
     (event) => {
@@ -160,7 +172,7 @@ function Layout({ state, onSwitch }: { state: ProjectState; onSwitch: () => void
   );
 
   return (
-    <ProjectContext value={state}>
+    <ProjectContext value={contextState}>
       <div className="flex h-full flex-col">
         <header className="flex h-10 flex-none items-center gap-3 border-b border-rule bg-sheet px-3">
           <Link to="/" className="px-1 text-sm font-semibold tracking-[-0.01em] text-petrol">
@@ -203,7 +215,13 @@ function Layout({ state, onSwitch }: { state: ProjectState; onSwitch: () => void
             </span>
           ) : null}
           {seesLeadData ? (
-            <LedgerMark projectId={state.project.id} actorId={state.me.actor_id} />
+            <LedgerMark
+              projectId={state.project.id}
+              actorId={state.me.actor_id}
+              override={ledgerOverride}
+              refreshTick={ledgerTick}
+              onFetched={() => setLedgerOverride(null)}
+            />
           ) : null}
           <Identity member={state.me} onSwitch={onSwitch} />
           <button
@@ -523,26 +541,43 @@ function IdentityPicker({
 
 /** The ledger's state on every lead screen: a quiet check while it verifies, a red mark that
  * opens the audit when it does not. */
-function LedgerMark({ projectId, actorId }: { projectId: string; actorId: string }) {
+function LedgerMark({
+  projectId,
+  actorId,
+  override,
+  refreshTick,
+  onFetched,
+}: {
+  projectId: string;
+  actorId: string;
+  override: LedgerMarkState | null;
+  refreshTick: number;
+  onFetched: () => void;
+}) {
   const { workbench } = Route.useRouteContext();
-  // Checked again on every screen change, so a new check on Audit shows here too.
+  // Checked again on every screen change and whenever Audit verifies the chain again.
   const path = useLocation({ select: (l) => l.pathname });
-  const [ledger, setLedger] = useState<{ ok: boolean; seq: number | null } | null>(null);
+  const [fetched, setFetched] = useState<LedgerMarkState | null>(null);
   useEffect(() => {
     let live = true;
     run(workbench.ledger({ projectId, as: actorId })).then(
-      (l) =>
-        live &&
-        setLedger({
+      (l) => {
+        if (!live) return;
+        setFetched({
           ok: l.ok,
           seq: l.ok ? (l.checked_through_seq ?? null) : (l.verify?.first_bad_seq ?? null),
-        }),
-      () => live && setLedger(null),
+        });
+        onFetched();
+      },
+      () => live && setFetched(null),
     );
     return () => {
       live = false;
     };
-  }, [workbench, projectId, actorId, path]);
+    // onFetched is a stable setter wrapper.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [workbench, projectId, actorId, path, refreshTick]);
+  const ledger = override ?? fetched;
   if (!ledger) return null;
   return (
     <Link

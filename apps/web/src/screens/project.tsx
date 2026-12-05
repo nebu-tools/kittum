@@ -11,6 +11,11 @@ import type {
   StageInfo,
 } from "../data/schema.ts";
 
+export interface LedgerMarkState {
+  readonly ok: boolean;
+  readonly seq: number | null;
+}
+
 export interface ProjectState {
   readonly project: ProjectSummary;
   readonly projects: ReadonlyArray<ProjectSummary>;
@@ -18,6 +23,8 @@ export interface ProjectState {
   readonly protocol: ProtocolVersion | null;
   /** The person acting. There is no sign-in yet: the reviewer picks who they are. */
   readonly me: Member;
+  /** Updates or refreshes the header's ledger verification mark (e.g. after Audit verifies). */
+  readonly notifyLedger?: (status?: LedgerMarkState) => void;
 }
 
 export const ProjectContext = createContext<ProjectState | null>(null);

@@ -3,6 +3,7 @@
 // then its hashes with the content behind them; check the chain and see which event fails which
 // check; look at the review as it was at an earlier event. The ledger contains every reviewer's
 // decisions, so the server answers the methods lead only.
+import { Dialog } from "@base-ui/react/dialog";
 import { useRouteContext, useSearch } from "@tanstack/react-router";
 import {
   createContext,
@@ -34,7 +35,7 @@ import { useKeys } from "../../ui/keys.ts";
 import { LEAD_ONLY, useProject } from "../project.tsx";
 import { numberOf, shortLabel } from "../screening/criteria.ts";
 import type { NumberedCriterion } from "../screening/criteria.ts";
-import { ArtifactToggle, EventHashes, ModelCalls, short } from "./Evidence.tsx";
+import { ArtifactToggle, CopyableHash, EventHashes, ModelCalls, short } from "./Evidence.tsx";
 import type { Caller } from "./Evidence.tsx";
 
 type View = "trace" | "integrity" | "cutoff";
@@ -171,7 +172,7 @@ const NOT_AN_EVENT: ReadonlySet<Finding["check"]> = new Set(["seq", "checkpoint"
 
 export function AuditScreen() {
   const { workbench } = useRouteContext({ from: "/p/$projectId" });
-  const { project, me, seesLeadData, scopeLabel, criteriaFor } = useProject();
+  const { project, me, seesLeadData, scopeLabel, criteriaFor, notifyLedger } = useProject();
   const words = useMemo(() => {
     const all = [...criteriaFor("title_abstract", null), ...criteriaFor("full_text", null)];
     return wordsFor(all.filter((c, i) => all.findIndex((x) => x.id === c.id) === i));
@@ -200,10 +201,23 @@ export function AuditScreen() {
   const fail = (e: unknown, what: string) =>
     setError(e instanceof WorkbenchError ? e.message : `${what} failed.`);
 
+  const reportLedger = useCallback(
+    (checked: ChainAudit) => {
+      const at = breakOf(checked);
+      notifyLedger?.({
+        ok: checked.ok,
+        seq: checked.ok ? checked.verified_through_seq : (at ?? checked.findings[0]?.seq ?? null),
+      });
+    },
+    [notifyLedger],
+  );
+
   const verify = useCallback(async () => {
     setVerifying(true);
     try {
-      setAudit(await run(workbench.auditLedger(caller)));
+      const checked = await run(workbench.auditLedger(caller));
+      setAudit(checked);
+      reportLedger(checked);
       setCheckedAt(new Date());
       setError(null);
     } catch (e) {
@@ -211,7 +225,7 @@ export function AuditScreen() {
     } finally {
       setVerifying(false);
     }
-  }, [workbench, caller]);
+  }, [workbench, caller, reportLedger]);
 
   const showEvent = useCallback(
     async (seq: number) => {
@@ -246,6 +260,7 @@ export function AuditScreen() {
         setHead(now);
         setMilestones(named);
         setAudit(checked);
+        reportLedger(checked);
         setCheckedAt(new Date());
         // A broken chain opens on the event that fails, unless a count was asked for.
         const at = breakOf(checked);
@@ -543,8 +558,8 @@ function BreakAlert({
           {others > 0 ? ` ${others} more failed ${others === 1 ? "check" : "checks"}.` : ""}
         </p>
       </div>
-      <div className="flex max-w-[26rem] flex-none flex-wrap items-center justify-end gap-x-2 gap-y-1">
-        <p className="w-full text-right text-sm text-ink-2">
+      <div className="flex max-w-[26rem] flex-none flex-wrap items-center justify-start gap-x-2 gap-y-1">
+        <p className="w-full text-left text-sm text-ink-2">
           Keep the database as it is and give the export to the person who runs the server.
         </p>
         {seq !== null && seq !== opened && finding && !NOT_AN_EVENT.has(finding.check) ? (
@@ -1127,24 +1142,9 @@ const STORED_LABELS: Readonly<Record<string, string>> = {
   Criterion: "Stored criterion reference",
 };
 
-/** A hash, readable and copyable. */
-function Hash({ value }: { value: string | null | undefined }) {
-  const [copied, setCopied] = useState(false);
-  if (!value) return <span>Nothing</span>;
-  return (
-    <span className="flex items-baseline gap-3">
-      <span className="min-w-0 font-mono text-sm break-all">{value}</span>
-      <button
-        type="button"
-        className="flex-none text-sm text-petrol hover:underline"
-        onClick={() => {
-          void navigator.clipboard?.writeText(value).then(() => setCopied(true));
-        }}
-      >
-        {copied ? "Copied" : "Copy"}
-      </button>
-    </span>
-  );
+/** A hash, abbreviated to first 8 and last 8 characters with a Copy button for the full value. */
+function Hash({ value, label }: { value: string | null | undefined; label?: string }) {
+  return <CopyableHash value={value} className="text-sm" {...(label ? { label } : {})} />;
 }
 
 /** Values the ledger writes as keys ("second_opinion"), in words. */
@@ -1391,8 +1391,10 @@ function IntegrityView({
 }) {
   const { workbench } = useRouteContext({ from: "/p/$projectId" });
   const [notice, setNotice] = useState<string | null>(null);
+  const [confirmSign, setConfirmSign] = useState(false);
 
   const sign = async () => {
+    setConfirmSign(false);
     try {
       const signed = await run(workbench.signCheckpoint(caller));
       setNotice(`Signed a checkpoint through event ${signed.checkpoint.seq}.`);
@@ -1402,9 +1404,17 @@ function IntegrityView({
     }
   };
 
+  const requestSign = () => {
+    if (audit && !audit.ok) {
+      setConfirmSign(true);
+      return;
+    }
+    void sign();
+  };
+
   useKeys((event) => {
     if (event.key === "c") {
-      void sign();
+      requestSign();
       return true;
     }
     return false;
@@ -1470,13 +1480,16 @@ function IntegrityView({
                       <dl className="mt-2 grid grid-cols-[7rem_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
                         <dt className="text-ink-2">Stored</dt>
                         <dd className="min-w-0">
-                          <Hash value={f.stored} />
+                          <Hash value={f.stored} label="stored hash" />
                         </dd>
                         <dt className="text-ink-2">
                           {f.check === "checkpoint" ? "Signed" : "Recomputed"}
                         </dt>
                         <dd className="min-w-0">
-                          <Hash value={f.expected} />
+                          <Hash
+                            value={f.expected}
+                            label={f.check === "checkpoint" ? "signed hash" : "recomputed hash"}
+                          />
                         </dd>
                       </dl>
                     ) : null}
@@ -1505,15 +1518,40 @@ function IntegrityView({
         <section aria-label="Checkpoints" className="rounded-[4px] bg-sheet-2 px-5 py-4">
           <h3 className="text-md font-semibold">Signed checkpoints</h3>
           <div className="mt-2 flex flex-wrap items-center gap-3">
-            {at !== null ? (
+            {!audit.ok ? (
               <p className="text-sm text-ink-2">
                 Signing records the current head. It repairs nothing.
               </p>
             ) : null}
-            <Button kind="secondary" size="sm" keys={["c"]} onClick={() => void sign()}>
+            <Button kind="secondary" size="sm" keys={["c"]} onClick={requestSign}>
               Sign a checkpoint at the head
             </Button>
           </div>
+          <Dialog.Root open={confirmSign} onOpenChange={setConfirmSign}>
+            <Dialog.Portal>
+              <Dialog.Backdrop className="fixed inset-0 bg-[rgb(10_20_24/0.32)]" />
+              <Dialog.Popup
+                data-testid="confirm-sign-checkpoint"
+                className="fixed top-24 left-1/2 w-[480px] max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-[6px] border border-rule-strong bg-sheet p-6 shadow-[0_16px_40px_rgb(0_0_0/0.2)] outline-none"
+              >
+                <Dialog.Title className="text-lg font-semibold">
+                  Sign a checkpoint on a broken chain?
+                </Dialog.Title>
+                <Dialog.Description className="mt-2 text-md text-ink-2">
+                  The ledger&rsquo;s hash chain does not verify. Signing a checkpoint only records
+                  the current head&mdash;it repairs nothing and does not clear the failed check.
+                </Dialog.Description>
+                <div className="mt-5 flex justify-end gap-2">
+                  <Button kind="quiet" onClick={() => setConfirmSign(false)}>
+                    Cancel
+                  </Button>
+                  <Button kind="danger" onClick={() => void sign()}>
+                    Sign checkpoint anyway
+                  </Button>
+                </div>
+              </Dialog.Popup>
+            </Dialog.Portal>
+          </Dialog.Root>
           {audit.checkpoints.length === 0 ? (
             <p className="mt-2 text-md text-ink-2">
               No checkpoint is signed yet, so a chain rewritten from some event onwards would pass
@@ -1539,7 +1577,9 @@ function IntegrityView({
                         title={`Key ${c.checkpoint.key_id}`}
                         className={
                           c.signature === "valid"
-                            ? "text-include"
+                            ? audit.ok
+                              ? "text-include"
+                              : "text-ink-2"
                             : c.signature === "invalid"
                               ? "text-exclude"
                               : "text-ink-2"

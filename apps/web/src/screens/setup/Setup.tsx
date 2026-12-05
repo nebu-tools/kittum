@@ -28,6 +28,7 @@ type StepId =
   | "adjudication"
   | "retrieval"
   | "fulltext"
+  | "ft_adjudication"
   | "extraction"
   | "riskofbias"
   | "reports";
@@ -38,7 +39,10 @@ const SETUP_STEPS: ReadonlySet<StepId> = new Set(["people", "protocol", "searche
 /** The rail's groups, in the order the review runs. */
 const GROUPS: ReadonlyArray<readonly [string, ReadonlySet<StepId>]> = [
   ["Set up the review", SETUP_STEPS],
-  ["Screen", new Set<StepId>(["screening", "adjudication", "retrieval", "fulltext"])],
+  [
+    "Screen",
+    new Set<StepId>(["screening", "adjudication", "retrieval", "fulltext", "ft_adjudication"]),
+  ],
   ["Appraise and report", new Set<StepId>(["extraction", "riskofbias", "reports"])],
 ];
 const groupOf = (id: StepId) => GROUPS.findIndex(([, ids]) => ids.has(id));
@@ -114,7 +118,7 @@ export function SetupScreen() {
   const decided = taProgress.reduce((n, s) => n + s.status.screened, 0);
   const assigned = taProgress.reduce((n, s) => n + s.status.screened + s.status.remaining, 0);
   const included = taProgress.reduce((n, s) => n + (s.outcomes?.["include"] ?? 0), 0);
-  const conflicts = (progress?.stages ?? []).reduce((n, s) => n + (s.status.conflicts ?? 0), 0);
+  const taConflicts = taProgress.reduce((n, s) => n + (s.status.conflicts ?? 0), 0);
   // Every question open and, as far as the lead's figures show, every record decided.
   const scopesInProtocol = new Set(topics.flatMap((t) => t.scopes.map((x) => x.id))).size;
   const allOpen =
@@ -127,6 +131,9 @@ export function SetupScreen() {
   const ftDecided = ftProgress.reduce((n, s) => n + s.status.screened, 0);
   const ftAssigned = ftProgress.reduce((n, s) => n + s.status.screened + s.status.remaining, 0);
   const ftIncluded = ftProgress.reduce((n, s) => n + (s.outcomes?.["include"] ?? 0), 0);
+  const ftConflicts = ftProgress.reduce((n, s) => n + (s.status.conflicts ?? 0), 0);
+  const allFtOpen =
+    ftOpen.length > 0 && taOpen.every((t) => ftOpen.some((f) => f.scope_id === t.scope_id));
   const retrievalDone = taFinished && included > 0 && fullTexts >= included;
   const ftFinished =
     retrievalDone && ftOpen.length > 0 && ftAssigned > 0 && ftDecided >= ftAssigned;
@@ -194,13 +201,10 @@ export function SetupScreen() {
             : `In progress, ${decided} of ${assigned} decided`
           : `In progress for ${n(scopes, labels.scope.toLowerCase(), plural(labels.scope).toLowerCase())}`
         : "Not open yet",
-      // While records wait, the table is where the lead looks at them; progress is one click on.
-      screen:
-        taOpen.length && !taFinished
-          ? { to: "/p/$projectId/screening/table", label: "Open the screening table" }
-          : { to: "/p/$projectId/progress", label: "Watch progress" },
+      // Progress is the lead's primary view once screening is underway; the table sits beside it.
+      screen: { to: "/p/$projectId/progress", label: "Watch progress" },
     },
-    // Adjudication branches off screening in documented reviews; a pool of screeners has none.
+    // Adjudication branches off each screening stage in documented reviews; mode S has none.
     ...(targeted
       ? []
       : [
@@ -209,11 +213,11 @@ export function SetupScreen() {
             title: "Adjudication",
             branch: true,
             done: false,
-            active: conflicts > 0,
+            active: taConflicts > 0,
             summary: !taOpen.length
               ? "When screeners disagree"
-              : conflicts
-                ? `${n(conflicts, "conflict", "conflicts")} to settle`
+              : taConflicts
+                ? `${n(taConflicts, "conflict", "conflicts")} to settle`
                 : "No conflict open",
             screen: { to: "/p/$projectId/adjudication" as const, label: "Go to adjudication" },
           },
@@ -248,6 +252,23 @@ export function SetupScreen() {
         : "Opens once the PDFs are in",
       screen: { to: "/p/$projectId/progress", label: "Watch progress" },
     },
+    ...(targeted
+      ? []
+      : [
+          {
+            id: "ft_adjudication" as const,
+            title: "Adjudication",
+            branch: true,
+            done: false,
+            active: ftConflicts > 0,
+            summary: !ftOpen.length
+              ? "When screeners disagree"
+              : ftConflicts
+                ? `${n(ftConflicts, "conflict", "conflicts")} to settle`
+                : "No conflict open",
+            screen: { to: "/p/$projectId/adjudication" as const, label: "Go to adjudication" },
+          },
+        ]),
     {
       id: "extraction",
       title: "Extraction",
@@ -317,10 +338,11 @@ export function SetupScreen() {
     current.id === "protocol" ||
     current.id === "searches" ||
     current.id === "retrieval" ||
-    (current.id === "fulltext" && current.active === true) ||
-    (current.id === "screening" && current.active === true && allOpen) ||
+    (current.id === "fulltext" && allFtOpen) ||
+    (current.id === "screening" && allOpen) ||
     current.id === "extraction" ||
     current.id === "adjudication" ||
+    current.id === "ft_adjudication" ||
     current.id === "riskofbias" ||
     current.id === "reports" ||
     (current.id === "corpus" && current.done);
@@ -331,13 +353,13 @@ export function SetupScreen() {
         `Set up: ${setupDone} of ${SETUP_STEPS.size} steps done. ` +
         (doneCount === steps.length
           ? "Every step is done."
-          : `${next.active ? "In progress" : "Next"}: ${next.title.toLowerCase()}${next.active ? `, ${next.summary.replace(/^In progress,? ?/, "")}` : ""}.`) +
+          : `${next.active ? "In progress" : "Next"}: ${next.title.toLowerCase()}.`) +
         (!seesLeadData
           ? " You screen, audit, or adjudicate a stage yourself, so Kittum hides the counts only the methods lead sees."
           : "")
       }
     >
-      <div className="grid grid-cols-[minmax(0,380px)_minmax(0,1fr)] gap-x-12">
+      <div className="grid grid-cols-[minmax(0,400px)_minmax(0,1fr)]">
         <div>
           <ol aria-label="Setup steps" className="relative">
             {steps.map((step, i) => [
@@ -369,7 +391,7 @@ export function SetupScreen() {
         <section
           aria-label={current.title}
           data-testid="setup-step"
-          className="max-w-[880px] min-w-0 self-start rounded-[6px] bg-raised px-7 pt-5 pb-6 shadow-raised"
+          className="relative z-0 max-w-[880px] min-w-0 self-start rounded-[6px] bg-raised px-7 pt-5 pb-6 shadow-raised"
         >
           <h2 className="text-lg font-semibold">{current.title}</h2>
           {notice ? (
@@ -408,14 +430,15 @@ export function SetupScreen() {
               </Button>
               {current.id === "screening" && current.active ? (
                 <Button
+                  kind="secondary"
                   onClick={() =>
                     void navigate({
-                      to: "/p/$projectId/progress",
+                      to: "/p/$projectId/screening/table",
                       params: { projectId: project.id },
                     })
                   }
                 >
-                  Watch progress
+                  Open the screening table
                 </Button>
               ) : null}
             </p>
@@ -445,16 +468,18 @@ function StepRow({
   onSelect: () => void;
 }) {
   if (step.branch) {
-    // A branch: the main line runs on past it, and a short elbow leads to a small mark.
+    // A branch: the main line runs on past it (or ends at the elbow if last), and a short elbow
+    // leads to a small mark.
     return (
       <li
         className="relative grid grid-cols-[28px_minmax(0,1fr)] gap-x-3 pb-4"
         data-testid="setup-row"
         data-state={step.active ? "active" : "later"}
+        data-branch="true"
       >
         <span
           aria-hidden="true"
-          className="absolute top-0 bottom-0 left-[13px] w-[2px] bg-rule-strong"
+          className={`absolute top-0 left-[13px] w-[2px] bg-rule-strong ${last ? "h-[15px]" : "bottom-0"}`}
         />
         <span
           aria-hidden="true"
@@ -468,7 +493,12 @@ function StepRow({
           type="button"
           onClick={onSelect}
           aria-current={selected || undefined}
-          className={`rounded-[4px] px-2.5 py-0.5 text-left ${selected ? "bg-sheet-2 shadow-[inset_3px_0_0_var(--petrol)]" : "hover:bg-sheet-2"}`}
+          data-joined={selected || undefined}
+          className={`px-2.5 py-1 text-left ${
+            selected
+              ? "relative z-10 -mr-px rounded-l-[6px] rounded-r-none bg-raised pr-6 shadow-[inset_3px_0_0_var(--petrol)]"
+              : "mr-6 rounded-[4px] hover:bg-sheet-2"
+          }`}
         >
           <span className="block text-sm font-semibold">{step.title}</span>
           <span className="block text-sm text-ink-2">{step.summary}</span>
@@ -524,9 +554,22 @@ function StepRow({
         type="button"
         onClick={onSelect}
         aria-current={selected || undefined}
-        className={`rounded-[3px] px-2.5 py-1 text-left ${selected ? "bg-sheet shadow-[inset_3px_0_0_var(--petrol)]" : "hover:bg-sheet"}`}
+        data-joined={selected || undefined}
+        className={`group px-2.5 py-1 text-left ${
+          selected
+            ? "relative z-10 -mr-px rounded-l-[6px] rounded-r-none bg-raised pr-6 shadow-[inset_3px_0_0_var(--petrol)]"
+            : "mr-6 rounded-[4px] hover:bg-sheet"
+        }`}
       >
-        <span className={`block font-semibold ${reached || step.done ? "text-ink" : "text-ink-2"}`}>
+        <span
+          className={`block font-semibold ${
+            step.done && !selected
+              ? "text-petrol underline decoration-petrol/40 underline-offset-2 group-hover:decoration-petrol"
+              : reached || step.done
+                ? "text-ink"
+                : "text-ink-2"
+          }`}
+        >
           {step.title}
           <span className="sr-only">
             {step.done ? ", done" : step.active ? ", in progress" : next ? ", next" : ""}
@@ -641,19 +684,12 @@ function Panel({
           }
         />
       );
-    case "screening":
+    case "screening": {
+      const taRows = (progress?.stages ?? []).filter((x) => x.stage.stage === "title_abstract");
       return (
         <>
-          {seesLeadData && figures.assigned > 0 ? (
-            <Facts
-              items={[
-                ["Records decided", `${figures.decided} of ${figures.assigned}`],
-                // Inclusions mean something only once records are decided.
-                ...(figures.decided
-                  ? [["Included so far", String(figures.included)] as const]
-                  : []),
-              ]}
-            />
+          {seesLeadData && figures.decided > 0 && taRows.length <= 1 ? (
+            <Facts items={[["Included so far", String(figures.included)]]} />
           ) : null}
           {perQuestion("title_abstract")}
           {screeners("title_abstract")}
@@ -668,15 +704,21 @@ function Panel({
           </div>
         </>
       );
-    case "adjudication": {
-      const open = (progress?.stages ?? []).reduce((n, x) => n + (x.status.conflicts ?? 0), 0);
+    }
+    case "adjudication":
+    case "ft_adjudication": {
+      const stageKind = step === "adjudication" ? "title_abstract" : "full_text";
+      const open = (progress?.stages ?? [])
+        .filter((x) => x.stage.stage === stageKind)
+        .reduce((n, x) => n + (x.status.conflicts ?? 0), 0);
+      const hasStage = project.stages.some((s) => s.stage === stageKind);
       return (
         <>
           <Guide>
-            When two screeners decide a record differently, the adjudicator settles it. Kittum sends
-            the conflict there on its own.
+            When two screeners decide a {stageKind === "full_text" ? "report" : "record"}{" "}
+            differently, the adjudicator settles it. Kittum sends the conflict there on its own.
           </Guide>
-          {seesLeadData && project.stages.length ? (
+          {seesLeadData && hasStage ? (
             <Facts items={[["Conflicts to settle", String(open)]]} />
           ) : null}
         </>
