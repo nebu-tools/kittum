@@ -242,3 +242,26 @@ def test_a_binary_response_that_holds_a_value_is_an_error_and_nothing_is_kept(
         errors = [r["error"] for r in tx.execute("select error from gateway_attempt")]
     assert len(errors) == 2 and all("PrivateValueInResponse" in e for e in errors)
     assert not store.exists(sha256_hex(b"\xff\xd8\xff\xe0" + ADDRESS.encode() + b"\xff"))
+
+
+def test_multibyte_case_expansions_match_bytes_and_report_plain() -> None:
+    """Multi-byte UTF-8 case expansions (U+0130 -> i+U+0307 and U+0390 -> U+0399+marks) match in
+    both str and bytes (including the backslash NFA path), and literal case variants like
+    U+0131 -> I report plain=True."""
+    for value, variant in [
+        ("\\\u0130-private-key123", "\\\u0130-private-key123".lower()),
+        ("\\\u0390-private-key123", "\\\u0390-private-key123".upper()),
+        ("\u0130-private-key123", "\u0130-private-key123".lower()),
+    ]:
+        matcher = PrivateValues([value])
+        assert matcher.holds(variant)
+        assert matcher.holds(variant.encode())
+        assert matcher.replace(f"<{variant}>", lambda _, plain: f"P:{plain}") == "<P:True>"
+
+    for value, variant in [("\u0131-key123", "I-key123"), ("\\\u0131-key123", "\\I-key123")]:
+        matcher = PrivateValues([value])
+        assert matcher.holds(variant)
+        assert matcher.holds(variant.encode())
+        assert matcher.replace(variant, lambda _, plain: f"P:{plain}") == "P:True"
+        escaped = variant.replace("\\", "\\\\").replace("I", "%49")
+        assert matcher.replace(escaped, lambda _, plain: f"P:{plain}") == "P:False"

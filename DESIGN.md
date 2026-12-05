@@ -886,16 +886,14 @@ Unpublished study reports can contain pseudonymized health data and trade secret
 under which a review receives them often restrict sharing further.
 
 - Kittum does not decide which content may leave the deployment. It calls the model servers the
-  deployment configures, local or hosted. Choosing them, and the terms behind a hosted API (EU
-  processing, a data processing agreement, zero retention, no training on inputs, the document
-  owner's sign-off for confidential documents), is the operator's responsibility.
+  deployment configures, local or hosted. Choosing them, and the terms behind a hosted API (zero
+  retention, no training on inputs, the document owner's sign-off for confidential documents), is
+  the operator's responsibility.
 - Every model call records the recipe, its serving (vLLM, Ollama, hosted), and the endpoint's base
   URL, so the AI disclosure states where content went. A hosted API's key comes from an
   environment variable and is never stored, logged, or exported.
 - From a long study report, Kittum ingests the core report and the results tables, and leaves out
   patient listings unless a review needs them.
-- An operator who reviews documents for their owner usually acts as a processor. A data protection
-  impact assessment comes before the first confidential document.
 
 ## Risks
 

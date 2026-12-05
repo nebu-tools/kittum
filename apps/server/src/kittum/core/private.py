@@ -120,16 +120,47 @@ def _char_alts_str(char: str) -> list[_Alt[str]]:
     return list(dict.fromkeys(alts))
 
 
+def _literal_cases(char: str) -> list[str]:
+    """Every literal string spelling of `char` admitted by `_cases`."""
+    forms: list[str] = []
+    for case in _cases(char):
+        if len(case) == 1:
+            forms.append(case)
+        else:
+            for combo in itertools.product(*(_literal_cases(c) for c in case)):
+                forms.append("".join(combo))
+    return list(dict.fromkeys(forms))
+
+
+def _is_plain(value: str, matched: str) -> bool:
+    """Whether `matched` is a literal per-character case spelling of `value`."""
+    positions = {0}
+    for char in value:
+        alts = _literal_cases(char)
+        nxt: set[int] = set()
+        for pos in positions:
+            for alt in alts:
+                if matched.startswith(alt, pos):
+                    nxt.add(pos + len(alt))
+        if not nxt:
+            return False
+        positions = nxt
+    return len(matched) in positions
+
+
 def _char_alts_bytes(char: str) -> list[_Alt[int]]:
     """Every per-character spelling of `char` (UTF-8 byte symbols)."""
     alts: list[_Alt[int]] = []
     for alt in _char_alts_str(char):
-        # Every multi-char spelling uses ASCII symbols; only a 1-char literal can be multi-byte.
-        if len(alt) == 1:
-            (sym,) = alt[0]
-            alts.append(tuple(frozenset({b}) for b in sym.encode()))
-        else:
-            alts.append(tuple(frozenset(c.encode()[0] for c in s) for s in alt))
+        byte_steps: list[frozenset[int]] = []
+        for s in alt:
+            if len(s) == 1:
+                (sym,) = s
+                byte_steps.extend(frozenset({b}) for b in sym.encode())
+            else:
+                assert all(len(c.encode()) == 1 for c in s)
+                byte_steps.append(frozenset(c.encode()[0] for c in s))
+        alts.append(tuple(byte_steps))
     return list(dict.fromkeys(alts))
 
 
@@ -418,7 +449,7 @@ class PrivateValues:
             def replaced(found: re.Match[str]) -> str:
                 assert found.lastgroup is not None
                 value = self.values[int(found.lastgroup[1:])]
-                return stand_in(value, found.group().casefold() == value.casefold())
+                return stand_in(value, _is_plain(value, found.group()))
 
             return self._text.sub(replaced, text)
 
@@ -451,7 +482,7 @@ class PrivateValues:
                 break
             out.append(text[pos:best_start])
             value = self.values[best_idx]
-            out.append(stand_in(value, text[best_start:best_end].casefold() == value.casefold()))
+            out.append(stand_in(value, _is_plain(value, text[best_start:best_end])))
             pos = best_end
         return "".join(out)
 
