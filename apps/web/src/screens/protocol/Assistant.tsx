@@ -584,11 +584,12 @@ export function Assistant({
                   }}
                 />
               </div>
-              <FormLinks doc={shown.doc} />
-              <Compare key={current.id} revision={current} revisions={revisions} />
             </>
           ) : null}
-          {working || current?.kind === "suggestion" ? <FormLinks doc={shown.doc} /> : null}
+          {working || current ? <FormLinks doc={shown.doc} /> : null}
+          {!working && current && current.kind !== "suggestion" ? (
+            <Compare key={current.id} revision={current} revisions={revisions} />
+          ) : null}
         </aside>
       </div>
     </div>

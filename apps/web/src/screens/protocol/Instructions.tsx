@@ -12,6 +12,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import type { BenchResult, PromptTemplate, ProtocolSource, StageInfo } from "../../data/schema.ts";
 import { run, WorkbenchError } from "../../data/workbench.ts";
+import type { Workbench } from "../../data/workbench.ts";
 import { keyWords } from "../../lib/labels.ts";
 import { Button } from "../../ui/Button.tsx";
 import { usePoll } from "../../ui/poll.ts";
@@ -54,6 +55,10 @@ const judgeOf = (topic: Topic): Judge => ({
 const PROMPT_FIELD =
   "w-full rounded-[3px] border border-rule-strong bg-sheet px-2.5 py-1.5 font-mono text-2xs leading-[16px] text-ink focus-visible:border-petrol focus-visible:outline-none disabled:opacity-60";
 
+/** The server's judge prompt template is fixed for a workbench instance; keep it across form
+ * remounts so saving a revision does not re-fetch and schedule an async state update while typing. */
+const TEMPLATE_CACHE = new WeakMap<Workbench, PromptTemplate>();
+
 export function Instructions({
   topic,
   disabled,
@@ -67,7 +72,9 @@ export function Instructions({
   onChange: (judge: Judge) => void;
 }) {
   const { workbench } = useRouteContext({ from: "/p/$projectId" });
-  const [template, setTemplate] = useState<PromptTemplate | null>(null);
+  const cachedTemplate = TEMPLATE_CACHE.get(workbench) ?? null;
+  const [loadedTemplate, setLoadedTemplate] = useState<PromptTemplate | null>(null);
+  const template = cachedTemplate ?? loadedTemplate;
   const [shownStage, setShownStage] = useState<keyof typeof STAGES>("title_abstract");
   const judge = judgeOf(topic);
   const own = judge.system_prompt !== null || judge.user_template !== null;
@@ -75,10 +82,14 @@ export function Instructions({
   const [editing, setEditing] = useState(own);
 
   useEffect(() => {
+    if (TEMPLATE_CACHE.has(workbench)) return;
     let live = true;
     run(workbench.promptTemplate()).then(
-      (t) => live && setTemplate(t),
-      () => live && setTemplate(null),
+      (t) => {
+        TEMPLATE_CACHE.set(workbench, t);
+        if (live) setLoadedTemplate(t);
+      },
+      () => live && setLoadedTemplate(null),
     );
     return () => {
       live = false;
