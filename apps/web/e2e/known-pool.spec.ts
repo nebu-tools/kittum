@@ -127,12 +127,12 @@ test("complete the pool: the search's gaps, the new records, and the pool in the
     await page.goto(`/p/${pid}/screening/table?as=${lead.lead}`);
     const grid = page.getByTestId("grid");
     await expect(grid.getByRole("columnheader", { name: /In the known pool/ })).toBeVisible();
-    await expect(grid.getByRole("gridcell", { name: "Yes", exact: true })).toHaveCount(2);
+    await expect(grid.getByRole("gridcell", { name: "In pool", exact: true })).toHaveCount(2);
     if (SHOTS) await page.screenshot({ path: join(SHOTS, "known-pool-table-lead.png") });
 
     await page.goto(`/p/${pid}/screening/table?as=${sam}`);
     await expect(
-      page.getByTestId("grid").getByRole("gridcell", { name: "Yes", exact: true }),
+      page.getByTestId("grid").getByRole("gridcell", { name: "In pool", exact: true }),
     ).toHaveCount(2);
     if (SHOTS) await page.screenshot({ path: join(SHOTS, "known-pool-table-screener.png") });
   });

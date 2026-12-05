@@ -43,7 +43,7 @@ import { AiBefore, AskSecondOpinion, SecondOpinionAsked } from "./Targeted.tsx";
 import { byKey, keyOf, numberOf, numbered, shortLabel } from "./criteria.ts";
 import { haystack, matcher } from "./table/fuzzy.ts";
 import type { Haystack } from "./table/fuzzy.ts";
-import { active, describe, EMPTY, valuesOf, view } from "./table/grid.ts";
+import { active, describe, EMPTY, headings, valuesOf, view } from "./table/grid.ts";
 import type { Column, Filter, ViewState } from "./table/grid.ts";
 import { Grid, gridHeight } from "./table/Grid.tsx";
 import { ImportDecisions } from "./table/ImportDecisions.tsx";
@@ -57,6 +57,8 @@ const STAGE_WORDS = { title_abstract: "Title and abstract", full_text: "Full tex
 const own = (row: TableRow): TableDecision | undefined => row.decisions[0];
 
 const records = (n: number) => `${n} ${n === 1 ? "record" : "records"}`;
+/** "this record", "these 7": the records a group's one action takes. */
+const these = (n: number) => (n === 1 ? "this record" : `these ${n}`);
 
 /** The criterion's full rule, for a hover. */
 const ruleOf = (criteria: ReadonlyArray<Criterion>, id: string | null | undefined) =>
@@ -132,18 +134,31 @@ const disagrees = (row: TableRow, kind: ScreeningTable["view"]) => {
 
 const unchecked = (p: AiProposal | null | undefined) => p?.verified === false;
 
-/** A disagreement in full words: who decided what, and what the AI proposes. An exclusion whose
- * quote Kittum did not find counts apart. */
-const against = (row: TableRow, kind: ScreeningTable["view"]): string => {
-  if (!disagrees(row, kind)) return "";
-  const who = kind === "lead" ? "People" : "You";
+/** The kinds of disagreement, in the order the lead reads them: an exclusion the AI would have
+ * kept comes first, for a wrong exclusion loses a record for good. */
+const AGAINST = [
+  { people: "exclude", ai: "the AI includes", short: "AI includes" },
+  { people: "exclude", ai: "the AI is unclear", short: "AI unclear" },
+  { people: "include", ai: "the AI excludes", short: "AI excludes" },
+  { people: "include", ai: "the AI excludes with no quote", short: "AI excludes, no quote" },
+] as const;
+
+/** The kind of the row's disagreement, as an index into AGAINST, or null where the decision and
+ * the AI agree or there is no decision yet. An include with an unclear criterion is not a firm
+ * include, and an exclusion whose quote Kittum did not find counts apart. */
+const againstKind = (row: TableRow, kind: ScreeningTable["view"]): number | null => {
+  if (!disagrees(row, kind)) return null;
   const outcome = kind === "lead" ? row.outcome : own(row)?.outcome;
-  // An include with an unclear criterion is not a firm include: counted apart.
-  if (outcome === "exclude")
-    return tentative(row) ? `${who} exclude, the AI is unclear` : `${who} exclude, the AI includes`;
-  return unchecked(row.ai_proposal)
-    ? `${who} include, the AI excludes with no quote`
-    : `${who} include, the AI excludes`;
+  if (outcome === "exclude") return tentative(row) ? 1 : 0;
+  return unchecked(row.ai_proposal) ? 3 : 2;
+};
+
+/** A disagreement in full words: who decided what, and what the AI proposes. */
+const against = (row: TableRow, kind: ScreeningTable["view"]): string => {
+  const at = againstKind(row, kind);
+  if (at === null) return "";
+  const { people, ai } = AGAINST[at]!;
+  return `${kind === "lead" ? "People" : "You"} ${people}, ${ai}`;
 };
 
 const AGAINST_HELP =
@@ -313,18 +328,18 @@ const aiColumns = (
   {
     id: "ai_disagrees",
     header: "Against the AI",
-    width: 136,
+    width: 184,
     text: (r) => against(r, kind),
-    render: (r) => (disagrees(r, kind) ? <DisagreeFlag /> : null),
+    // Sorted, the rows come in groups by kind of disagreement, each under its heading.
+    sortBy: (r) => againstKind(r, kind),
+    group: (r) => against(r, kind) || "No disagreement with the AI",
+    render: (r) => <Disagreement at={againstKind(r, kind)} />,
   },
   {
     id: "known_include",
     header: "Known include",
-    short: "Known",
-    width: 64,
-    compact: true,
+    width: 124,
     text: (r) => (r.known_include ? "Known include" : ""),
-    render: (r) => (r.known_include ? <Dot label="Known include" /> : null),
   },
 ];
 
@@ -334,6 +349,8 @@ function columnsFor(
   pool: boolean,
   /** The protocol version the AI read with, when it is older than the published one. */
   readWith: string | null = null,
+  /** The reviewer has decided a record. Until then "Your decision" would be an empty column. */
+  decided = true,
 ): ReadonlyArray<Column<TableRow>> {
   const common: Column<TableRow>[] = [
     { id: "title", header: "Title", width: 300, grow: 3, text: (r) => r.title },
@@ -342,12 +359,12 @@ function columnsFor(
           {
             id: "in_known_pool",
             header: "In the known pool",
-            short: "Pool",
-            width: 50,
-            compact: true,
+            short: "Known pool",
+            width: 104,
+            // Words, not a dot: "In pool" where the record is one the review already knows.
             text: (r: TableRow) => (r.in_known_pool ? "Yes" : "No"),
             render: (r: TableRow) =>
-              r.in_known_pool ? <Dot label="Yes" /> : <Dot off label="No" />,
+              r.in_known_pool ? "In pool" : <span className="sr-only">Not in the known pool</span>,
           },
         ]
       : []),
@@ -400,17 +417,21 @@ function columnsFor(
         sortBy: (r) => r.position ?? null,
       },
       ...common,
-      {
-        id: "decision",
-        header: "Your decision",
-        width: 130,
-        text: (r) => decisionText(own(r), criteria),
-        values: (r) => [
-          own(r)?.outcome ? OUTCOMES[own(r)?.outcome as Outcome].label : "Not decided",
-        ],
-        // A disagreement has its own ≠ AI column.
-        render: (r) => <DecisionCell decision={own(r)} criteria={criteria} />,
-      },
+      ...(decided
+        ? [
+            {
+              id: "decision",
+              header: "Your decision",
+              width: 150,
+              text: (r: TableRow) => decisionText(own(r), criteria),
+              values: (r: TableRow) => [
+                own(r)?.outcome ? OUTCOMES[own(r)?.outcome as Outcome].label : "Not decided",
+              ],
+              // A disagreement has its own ≠ AI column.
+              render: (r: TableRow) => <DecisionCell decision={own(r)} criteria={criteria} />,
+            },
+          ]
+        : []),
       {
         id: "reason",
         header: "Reason",
@@ -832,9 +853,11 @@ function StageTable({
     kind === "lead" && published && table && published.hash !== table.protocol_hash
       ? (table.protocol_version_label ?? "earlier")
       : null;
+  // "Your decision" joins the table with the reviewer's first decision.
+  const anyDecided = table?.rows.some((r) => own(r)?.outcome) ?? false;
   const columns = useMemo(
-    () => (loaded ? columnsFor(kind, criteria, pool, readWith) : []),
-    [loaded, kind, criteria, pool, readWith],
+    () => (loaded ? columnsFor(kind, criteria, pool, readWith, anyDecided) : []),
+    [loaded, kind, criteria, pool, readWith, anyDecided],
   );
 
   // Views are kept per reviewer and stage, in this browser.
@@ -1685,25 +1708,24 @@ function StageTable({
                 className="flex min-h-8 flex-wrap items-center gap-1.5"
                 data-testid={`chips-${group.key}`}
               >
-                <span className="flex w-[132px] flex-none items-center gap-1.5 text-sm text-ink-2">
-                  {group.help ? <Help text={group.help}>{group.label}</Help> : group.label}
-                </span>
-                {group.key === "each" ? (
-                  <ReadEach values={values} on={on} onPick={(v) => pick(group.column, v)} />
-                ) : (
-                  values.map(([value, { count, rule }]) => (
-                    <Chip
-                      key={value}
-                      label={value === EMPTY ? "None" : value}
-                      on={on === value}
-                      count={count}
-                      rule={value.startsWith("No quote") ? QUOTE_NOT_FOUND : rule}
-                      onClick={() => pick(group.column, value)}
-                    >
-                      <ChipLabel column={group.column} value={value} />
-                    </Chip>
-                  ))
-                )}
+                <h3
+                  className="w-[132px] flex-none text-sm font-semibold text-ink"
+                  title={group.help}
+                >
+                  {group.label}
+                </h3>
+                {values.map(([value, { count, rule }]) => (
+                  <Chip
+                    key={value}
+                    label={value === EMPTY ? "None" : value}
+                    on={on === value}
+                    count={count}
+                    rule={value.startsWith("No quote") ? QUOTE_NOT_FOUND : rule}
+                    onClick={() => pick(group.column, value)}
+                  >
+                    <ChipLabel column={group.column} value={value} />
+                  </Chip>
+                ))}
               </div>
             ) : null,
           )}
@@ -1888,9 +1910,33 @@ function StageTable({
                 );
               }}
             />
+          ) : bulkable ? (
+            <div
+              className="flex flex-none flex-wrap items-center gap-x-3 gap-y-2 border-b border-rule bg-sheet-2 px-4 py-2 text-sm text-ink-2"
+              role="toolbar"
+              aria-label="Bulk decision"
+              data-testid="bulk-bar"
+            >
+              <span data-testid="bulk-count">Select rows to decide together</span>
+              <Button size="sm" keys={["I"]} disabled onClick={() => undefined}>
+                Include
+              </Button>
+              <Button size="sm" keys={["E"]} disabled onClick={() => undefined}>
+                Exclude on…
+              </Button>
+              <Button size="sm" keys={["A"]} disabled onClick={() => undefined}>
+                Accept the AI's proposals
+              </Button>
+              <Help text="Each record gets its own decision. The ledger records them as one batch, named by the filter in view." />
+            </div>
           ) : null}
           {/* As tall as its rows, up to the room there is; then the rows scroll. */}
-          <div className="min-h-0 flex-shrink" style={{ height: gridHeight(rows.length) }}>
+          <div
+            className="min-h-0 flex-shrink"
+            style={{
+              height: gridHeight(rows.length + headings(rows, columns, state.sort).length),
+            }}
+          >
             <Grid
               rows={rows}
               all={table.rows}
@@ -2028,29 +2074,15 @@ function StageTable({
   );
 }
 
-function Dot({ label, off }: { label: string; off?: boolean }) {
+/** The decision goes against the AI's proposal: what the AI proposes instead, in plain quiet
+ * words. A decided record waits for nobody, so there is no colour and no frame; the decision
+ * itself is in the column beside it. */
+function Disagreement({ at }: { at: number | null }) {
+  if (at === null) return null;
   return (
-    <span className="inline-flex items-center" title={label}>
-      {off ? null : (
-        <span className="inline-block h-2.5 w-2.5 rounded-full bg-petrol" aria-hidden="true" />
-      )}
-      <span className="sr-only">{label}</span>
-    </span>
-  );
-}
-
-/** The decision goes against the AI's proposal: a tag in the AI's tint, with what it compares. */
-/** The decision goes against the AI's proposal. A decided record waits for nobody, so this is
- * a quiet neutral flag; amber is for what waits for a person (a conflict). Against an exclusion
- * with no quote, its outline is dashed. */
-function DisagreeFlag() {
-  // One mark; whether the AI gave a quote is said in the AI column.
-  return (
-    <span
-      className="inline-flex flex-none items-center rounded-full border border-rule-strong px-1.5 text-xs leading-[18px] whitespace-nowrap text-ink-2"
-      title={AGAINST_HELP}
-    >
-      ≠ AI
+    <span className="text-ink-2">
+      <span aria-hidden="true">≠ </span>
+      {AGAINST[at]!.short}
     </span>
   );
 }
@@ -2069,14 +2101,20 @@ function NotDecided() {
 function DecisionCell({
   decision,
   criteria,
+  whole,
 }: {
   decision: TableDecision | undefined;
   criteria: ReadonlyArray<Criterion>;
+  whole?: boolean;
 }) {
   if (!decision?.outcome) return <NotDecided />;
   return (
-    <span className="flex min-w-0 items-center gap-2">
-      <Marked term={OUTCOMES[decision.outcome]} text={decisionLabel(decision, criteria)} />
+    <span className={`flex min-w-0 gap-2 ${whole ? "flex-wrap items-start" : "items-center"}`}>
+      <Marked
+        term={OUTCOMES[decision.outcome]}
+        text={decisionLabel(decision, criteria)}
+        {...(whole ? { whole } : {})}
+      />
       {decision.state === "awaiting_final" ? <Tag>AI shown</Tag> : null}
       {decision.second_opinion ? <Tag>second opinion asked</Tag> : null}
     </span>
@@ -2085,11 +2123,24 @@ function DecisionCell({
 
 /** A status mark in its colour and the words beside it in ink, cut with an ellipsis when the
  * cell is narrow (the cell's hover holds the whole text). Only the mark carries the colour. */
-function Marked({ term, text, muted }: { term: Term; text: string; muted?: boolean }) {
+function Marked({
+  term,
+  text,
+  muted,
+  whole,
+}: {
+  term: Term;
+  text: string;
+  muted?: boolean;
+  /** Show the whole text on as many lines as it needs: the record's rail, not a table row. */
+  whole?: boolean;
+}) {
   return (
-    <span className={`flex min-w-0 items-center gap-1.5 ${muted ? "text-ink-2" : "text-ink"}`}>
+    <span
+      className={`flex min-w-0 gap-1.5 ${whole ? "items-start" : "items-center"} ${muted ? "text-ink-2" : "text-ink"}`}
+    >
       <Mark term={term} />
-      <span className="min-w-0 truncate">{text}</span>
+      <span className={`min-w-0 ${whole ? "break-words" : "truncate"}`}>{text}</span>
     </span>
   );
 }
@@ -2121,14 +2172,28 @@ function Tag({ children }: { children: ReactNode }) {
   );
 }
 
-function ProposalCell({ row, criteria }: { row: TableRow; criteria: ReadonlyArray<Criterion> }) {
+function ProposalCell({
+  row,
+  criteria,
+  whole,
+}: {
+  row: TableRow;
+  criteria: ReadonlyArray<Criterion>;
+  /** The whole proposal on as many lines as it needs: the record's rail, not a table row. */
+  whole?: boolean;
+}) {
   const proposal = row.ai_proposal;
   if (!proposal) return null;
   if (unchecked(proposal))
     return (
-      <span className="flex min-w-0 items-center gap-1.5 text-ink-2" title={QUOTE_NOT_FOUND}>
+      <span
+        className={`flex min-w-0 gap-1.5 text-ink-2 ${whole ? "items-start" : "items-center"}`}
+        title={QUOTE_NOT_FOUND}
+      >
         <NoQuoteMark />
-        <span className="min-w-0 truncate">{proposalLabel(row, criteria)}</span>
+        <span className={`min-w-0 ${whole ? "break-words" : "truncate"}`}>
+          {proposalLabel(row, criteria)}
+        </span>
       </span>
     );
   // An unclear include has the question mark; the criterion's rule is in the column's hover.
@@ -2136,80 +2201,41 @@ function ProposalCell({ row, criteria }: { row: TableRow; criteria: ReadonlyArra
     <Marked
       term={tentative(row) ? OUTCOMES.unclear : OUTCOMES[proposal.outcome]}
       text={proposalLabel(row, criteria)}
+      {...(whole ? { whole } : {})}
     />
   );
 }
 
-/** The mark of an exclusion whose quote Kittum did not find: a grey cross in a dashed circle,
- * weaker than a checked exclusion's red cross. (The question mark means unclear only.) */
+/** The mark of an exclusion whose quote Kittum did not find: a struck-out quotation mark in a
+ * dashed square. Every other mark is round, so at the size of a table row this one is told from
+ * the "?" of unclear by its outline alone. */
 function NoQuoteMark() {
   return (
-    <span
-      className="mark border border-dashed border-ink-3 bg-transparent text-ink-2"
-      title={QUOTE_NOT_FOUND}
+    <svg
+      viewBox="0 0 18 18"
+      width="18"
+      height="18"
+      className="flex-none text-ink-2"
       aria-hidden="true"
+      data-testid="no-quote-mark"
     >
-      ×
-    </span>
-  );
-}
-
-/** A "?" that explains, on hover or focus. */
-const UNCLEAR = "Unclear: ";
-const NO_QUOTE = "No quote: exclude on ";
-
-/** The groups a person reads one by one, as two counted selectors instead of a row of chips:
- * the unclear includes by criterion (and the bucket of two or more), and the exclusions with no
- * quote by criterion. Picking one shows that group, as a chip does. */
-function ReadEach({
-  values,
-  on,
-  onPick,
-}: {
-  values: ReadonlyArray<readonly [string, { readonly count: number }]>;
-  on: string | null;
-  onPick: (value: string) => void;
-}) {
-  const selector = (label: string, prefix: string, empty: string) => {
-    const options = values.filter(([v]) => v.startsWith(prefix));
-    if (options.length === 0) return null;
-    const total = options.reduce((sum, [, { count }]) => sum + count, 0);
-    const current = on && on.startsWith(prefix) ? on : "";
-    return (
-      <label className="flex items-center gap-2 text-sm">
-        <span className="sr-only">{label}</span>
-        <select
-          aria-label={label}
-          className={`h-7 rounded-full border px-2.5 text-sm ${
-            current
-              ? "border-petrol bg-petrol text-petrol-ink"
-              : "border-rule-strong bg-sheet text-ink"
-          }`}
-          value={current}
-          onChange={(e) => {
-            // The first option clears the group this selector picked.
-            const value = e.currentTarget.value;
-            if (value) onPick(value);
-            else if (current) onPick(current);
-          }}
-        >
-          <option value="">
-            {empty} ({total})
-          </option>
-          {options.map(([v, { count }]) => (
-            <option key={v} value={v}>
-              {v.slice(prefix.length)} ({count})
-            </option>
-          ))}
-        </select>
-      </label>
-    );
-  };
-  return (
-    <>
-      {selector("Unclear on criterion", UNCLEAR, "Unclear on a criterion…")}
-      {selector("No quote, exclude on criterion", NO_QUOTE, "No quote found…")}
-    </>
+      <title>{QUOTE_NOT_FOUND}</title>
+      <rect
+        x="1"
+        y="1"
+        width="16"
+        height="16"
+        rx="2.5"
+        fill="none"
+        stroke="currentColor"
+        strokeDasharray="2.6 1.9"
+      />
+      <path
+        d="M4.6 10.9V8.3c0-1.5.8-2.6 2.4-3l.4.9c-.8.3-1.2.8-1.3 1.5h1.4v3.2H4.6Zm5.1 0V8.3c0-1.5.8-2.6 2.4-3l.4.9c-.8.3-1.2.8-1.3 1.5h1.4v3.2H9.7Z"
+        fill="currentColor"
+      />
+      <path d="M3.6 14.4 14.4 3.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
   );
 }
 
@@ -2301,20 +2327,20 @@ function GroupBar({
           disabled={busy}
         >
           {proposal.outcome === "exclude"
-            ? `Exclude these ${waiting} on ${numbered(criteria, proposal.reason_criterion_id)}`
-            : `Include these ${waiting}`}
+            ? `Exclude ${these(waiting)} on ${numbered(criteria, proposal.reason_criterion_id)}`
+            : `Include ${these(waiting)}`}
         </Button>
       ) : null}
       {waiting > 0 ? (
         <Button kind={open ? "primary" : "secondary"} size="sm" onClick={onOneByOne}>
-          Screen them one by one
+          {waiting === 1 ? "Open this record" : "Screen them one by one"}
         </Button>
       ) : null}
       {open && waiting > 0 ? (
         <span className="text-ink-2">
           {unchecked(proposal)
-            ? "Kittum did not find the AI's quote in these records, so a person reads each."
-            : "The AI reads a criterion as unclear in these records, so a person reads each."}
+            ? `Kittum did not find the AI's quote in ${waiting === 1 ? "this record, so a person reads it" : "these records, so a person reads each"}.`
+            : `The AI reads a criterion as unclear in ${waiting === 1 ? "this record, so a person reads it" : "these records, so a person reads each"}.`}
         </span>
       ) : null}
     </div>
@@ -2648,7 +2674,11 @@ function RowPane({
           <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-ink-2">
             {row.in_known_pool ? <span>In the known pool</span> : null}
             {row.known_include ? <span>Known include</span> : null}
-            {disagrees(row, kind) ? <DisagreeFlag /> : null}
+            {disagrees(row, kind) ? (
+              <span title={AGAINST_HELP} data-testid="row-against">
+                {against(row, kind)}
+              </span>
+            ) : null}
           </p>
         ) : null}
         {/* Publication types are neutral facts: plain text, not badges. */}
@@ -2658,7 +2688,7 @@ function RowPane({
         {kind === "reviewer" ? (
           <div className="mt-1.5 text-md">
             {d?.outcome ? (
-              <DecisionCell decision={d} criteria={criteria} />
+              <DecisionCell decision={d} criteria={criteria} whole />
             ) : (
               <span className="text-ink-2">Not decided yet</span>
             )}
@@ -2677,10 +2707,10 @@ function RowPane({
             <ul className="mt-1.5 grid gap-1.5 text-sm">
               {row.decisions.map((x, i) => (
                 <li key={`${x.reviewer_id ?? i}-${x.role ?? ""}`} className="grid gap-0.5">
-                  <span className="flex flex-wrap items-center gap-x-2">
-                    <span className="font-medium text-ink">{who(x)}</span>
+                  <span className="flex flex-wrap items-start gap-x-2">
+                    <span className="font-medium break-words text-ink">{who(x)}</span>
                     {x.outcome ? (
-                      <DecisionCell decision={x} criteria={criteria} />
+                      <DecisionCell decision={x} criteria={criteria} whole />
                     ) : (
                       <span className="text-ink-2">Not decided yet</span>
                     )}
@@ -2732,7 +2762,7 @@ function RowPane({
         <PaneSection title="AI proposes">
           <div data-testid="row-proposal" className="mt-1.5 grid gap-1.5">
             <p className="text-md font-semibold">
-              <ProposalCell row={row} criteria={criteria} />
+              <ProposalCell row={row} criteria={criteria} whole />
             </p>
             {unchecked(row.ai_proposal) ? (
               <p className="text-sm text-ink-2" data-testid="row-no-quote">

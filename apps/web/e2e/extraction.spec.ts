@@ -338,7 +338,7 @@ test("a reviewer accepts and corrects values Janus read from a trial the screene
     await acceptOnce(() => value.press("Enter"), "1 of 10 accepted", "2 of 10 accepted");
     const row = page.getByTestId("field-row").nth(target);
     await expect(row.getByTestId("field-value")).toHaveText("6.5%");
-    await expect(row).toContainText("Accepted, edited");
+    await expect(row).toContainText("Edited by hand");
   });
 
   await test.step("both values are among the accepted values, the edit with its own span", async () => {

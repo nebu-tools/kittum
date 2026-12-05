@@ -24,7 +24,14 @@ export const POLICY_HELP: Record<string, string> = {
 
 /** How much a value matters, in plain words: Critical in ink, Standard quieter. Importance is
  * not a status, so it carries no mark and no colour. */
-function PolicyText({ policy, small = false }: { policy: string; small?: boolean }) {
+export function PolicyText({ policy, small = false }: { policy: string; small?: boolean }) {
+  if (!policy) {
+    return (
+      <span className="text-ink-3" title="No check policy recorded for this value">
+        –
+      </span>
+    );
+  }
   const critical = policy === "critical";
   return (
     <span
@@ -32,7 +39,7 @@ function PolicyText({ policy, small = false }: { policy: string; small?: boolean
       title={POLICY_HELP[policy]}
       className={`whitespace-nowrap ${small ? "text-xs" : "text-sm"} ${critical ? "font-semibold text-ink" : "text-ink-2"}`}
     >
-      {policy ? policy[0]!.toUpperCase() + policy.slice(1) : policy}
+      {policy[0]!.toUpperCase() + policy.slice(1)}
     </span>
   );
 }
@@ -93,13 +100,21 @@ const BACKING: Record<
   },
 };
 
-/** How much the paths back a value, as compact as a column allows; the full words in a hover. */
-export function Backing({ agreement }: { agreement: ReviewField["agreement"] }) {
+/** How much the paths back a value, as compact as a column allows; the full words in a hover.
+ * Critical values that only the LLM path found use the `waits` amber until accepted. */
+export function Backing({
+  agreement,
+  waits = false,
+}: {
+  agreement: ReviewField["agreement"];
+  waits?: boolean;
+}) {
   const b = BACKING[agreement];
+  const amber = agreement === "disagree" || waits;
   const mark =
     agreement === "agree" ? (
       <span className="inline-flex w-[18px] justify-center text-ink-2">{twoPaths}</span>
-    ) : agreement === "disagree" ? (
+    ) : amber ? (
       <span
         aria-hidden="true"
         className="mark bg-marker-soft text-marker-edge shadow-[inset_0_0_0_1px_var(--marker-edge)]"
@@ -115,7 +130,8 @@ export function Backing({ agreement }: { agreement: ReviewField["agreement"] }) 
     );
   return (
     <span
-      className={`inline-flex items-center gap-1.5 whitespace-nowrap ${agreement === "disagree" ? "text-marker-edge" : agreement === "agree" ? "text-ink-2" : "text-ink"}`}
+      data-waits={amber ? "true" : undefined}
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap ${amber ? "text-marker-edge" : agreement === "agree" ? "text-ink-2" : "text-ink"}`}
       title={b.help}
     >
       {mark}

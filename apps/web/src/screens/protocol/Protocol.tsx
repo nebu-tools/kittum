@@ -838,9 +838,7 @@ function Criteria({
         <thead>
           <tr className="border-b border-rule-strong text-left text-sm text-ink-2">
             <th className="w-10 py-1.5 pr-3 font-medium">No.</th>
-            <th className="w-[9rem] py-1.5 pr-4 font-medium">Part</th>
-            <th className="w-[7rem] py-1.5 pr-4 font-medium">Rule</th>
-            <th className="w-[10rem] py-1.5 pr-4 font-medium">Applies at</th>
+            <th className="w-[6.5rem] py-1.5 pr-4 font-medium">Rule</th>
             <th className="py-1.5 font-medium">Criterion</th>
           </tr>
         </thead>
@@ -874,33 +872,29 @@ function CriterionRow({
   return (
     <tr className="border-b border-rule align-baseline last:border-b-0" title={c.id}>
       <td className="py-3 pr-3 font-semibold tabular-nums">{index + 1}</td>
-      <td className="py-3 pr-4 text-sm">{labels[c.slot]}</td>
-      <td className="py-3 pr-4">
-        {/* A rule, not a verdict: neutral ink, so an exclusion does not read as a failure. The
-        exclusions carry an outlined tag, so they stand out among the inclusions. */}
-        {c.polarity === "include" ? (
-          <span className="text-sm text-ink-2">Inclusion</span>
-        ) : (
-          <span className="inline-block rounded-[4px] border border-ink-2 px-1.5 text-xs font-semibold text-ink">
-            Exclusion
-          </span>
-        )}
-      </td>
-      <td className="py-3 pr-4 text-sm text-ink-2">
-        {c.decidable_at.length > 1
-          ? "Both stages"
-          : `${c.decidable_at.map((s) => STAGES[s] ?? s).join(", ")} only`}
+      {/* A rule, not a verdict: both kinds in the same plain ink, told apart by the word. */}
+      <td className="py-3 pr-4 text-sm font-medium">
+        {c.polarity === "include" ? "Inclusion" : "Exclusion"}
       </td>
       <td className="py-3">
         {c.short_label ? (
           <span className="block text-md font-semibold">{c.short_label}</span>
         ) : null}
-        <span className="block max-w-[68ch]">{c.text_en}</span>
+        <span className="block max-w-[80ch]">{c.text_en}</span>
         {original && c.text_original !== c.text_en ? (
-          <span className="mt-0.5 block max-w-[68ch] text-sm text-ink-2" lang={c.language}>
+          <span className="mt-0.5 block max-w-[80ch] text-sm text-ink-2" lang={c.language}>
             {c.text_original}
           </span>
         ) : null}
+        {/* What the criterion is about and when a reviewer can decide it, with the criterion
+        they describe: two more columns left the text a narrow strip. */}
+        <span className="mt-1 block text-sm text-ink-2" data-testid="criterion-scope">
+          {labels[c.slot]}. Decided at{" "}
+          {c.decidable_at.length > 1
+            ? "both stages"
+            : `${c.decidable_at.map((s) => (STAGES[s] ?? s).toLowerCase()).join(", ")} only`}
+          .
+        </span>
         {c.exclusion_reason ? (
           <span className="mt-1 block text-sm text-ink-2">
             In the flow diagram: {c.exclusion_reason}

@@ -24,6 +24,10 @@ export interface Column<R> {
   readonly values?: (row: R) => ReadonlyArray<string>;
   /** Sorts by this instead of the text: numbers, or an order of its own. */
   readonly sortBy?: (row: R) => number | string | null;
+  /** The heading a row comes under while the table is sorted by this column first: the rows of
+   * one kind then read as a group. It must follow the sort order, so a group's rows are next to
+   * each other. */
+  readonly group?: (row: R) => string;
   readonly render?: (row: R) => ReactNode;
   readonly align?: "right";
 }
@@ -149,6 +153,32 @@ export const view = <R>(
     return a.index - b.index;
   });
   return keyed.map((k) => k.row);
+};
+
+export interface Heading {
+  /** The index of the group's first row. */
+  readonly at: number;
+  readonly label: string;
+  readonly count: number;
+}
+
+/** The group headings of sorted rows: one before each run of rows the first sort column names
+ * alike, or none when that column does not group. */
+export const headings = <R>(
+  rows: ReadonlyArray<R>,
+  columns: ReadonlyArray<Column<R>>,
+  sort: ReadonlyArray<Sort>,
+): ReadonlyArray<Heading> => {
+  const group = columns.find((c) => c.id === sort[0]?.id)?.group;
+  if (!group) return [];
+  const out: Heading[] = [];
+  for (const [at, row] of rows.entries()) {
+    const label = group(row);
+    const open = out.at(-1);
+    if (open && open.label === label) out[out.length - 1] = { ...open, count: open.count + 1 };
+    else out.push({ at, label, count: 1 });
+  }
+  return out;
 };
 
 /** Click: sort by this column alone, then reverse, then not at all. Shift-click: add it to the

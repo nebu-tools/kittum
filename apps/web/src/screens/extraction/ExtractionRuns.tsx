@@ -32,7 +32,7 @@ import {
   AcceptedBar,
   estimateFacts,
   POLICY_HELP,
-  PolicyTag,
+  PolicyText,
   sourceWord,
   studyFromText,
   ToVerify,
@@ -216,8 +216,31 @@ export function ExtractionRunsScreen() {
     }
     for (const block of out) {
       for (const f of block.review?.fields ?? []) {
-        if (f.accepted || assertions.some((a) => sameKey(a, f))) continue;
-        block.rows.push({ id: f.id, assertion: null, field: f, review: block.review });
+        if (assertions.some((a) => sameKey(a, f))) continue;
+        // Another reviewer accepted this field between the assertions fetch and the review fetch:
+        // carry its acceptance into the row so counts, filters, provenance, styling, and ledger
+        // warnings agree with the review response.
+        const chosen = f.accepted ? f.proposals.find((p) => p.path === f.accepted) : null;
+        const assertion: Assertion | null =
+          (f.acceptance || f.accepted) && block.review
+            ? {
+                acceptance_id: f.acceptance?.id ?? f.id,
+                run_id: f.acceptance?.run_id ?? block.review.run.id,
+                document_hash: block.review.document.artifact_hash,
+                layer_id: block.review.layer.id,
+                key: f.key,
+                value: f.acceptance?.value ?? chosen?.value ?? null,
+                unit: f.acceptance?.unit ?? chosen?.unit ?? null,
+                policy: f.spec.policy,
+                anchor_id: f.acceptance?.anchor_id ?? chosen?.anchor_ids[0] ?? "",
+              }
+            : null;
+        block.rows.push({
+          id: assertion ? assertion.acceptance_id : f.id,
+          assertion,
+          field: f,
+          review: block.review,
+        });
       }
     }
     return out;
@@ -429,6 +452,12 @@ export function ExtractionRunsScreen() {
                                   row={row}
                                   names={names}
                                   open={expanded === row.id}
+                                  unverified={
+                                    breakAt !== null &&
+                                    (row.field?.acceptance?.event_seq ?? 0) >= breakAt &&
+                                    row.assertion !== null
+                                  }
+                                  breakAt={breakAt}
                                   onToggle={() =>
                                     setExpanded((id) => (id === row.id ? null : row.id))
                                   }
@@ -589,11 +618,15 @@ function ValueRow({
   row,
   names,
   open,
+  unverified,
+  breakAt,
   onToggle,
 }: {
   row: Row;
   names: ReadonlyMap<string, string>;
   open: boolean;
+  unverified: boolean;
+  breakAt: number | null;
   onToggle: () => void;
 }) {
   const { assertion: a, field, review } = row;
@@ -617,7 +650,7 @@ function ValueRow({
         })
       : null;
   const quantity = facts?.label ?? keyWords(key.quantity);
-  const value = a ? a.value : (proposal?.value ?? null);
+  const value = a ? a.value : field ? valueOf(field) : null;
   const unit = unitBeside(a ? a.unit : (proposal?.unit ?? null), quantity);
   const anchorId = a?.anchor_id ?? proposal?.anchor_ids[0];
   const page = (anchorId ? anchors.get(anchorId)?.boxes[0]?.page : undefined) ?? null;
@@ -627,6 +660,7 @@ function ValueRow({
   const source = [page !== null ? `p. ${page}` : null, from || null].filter(Boolean).join(" · ");
   const reviewer = acceptance ? names.get(acceptance.reviewer_id) : undefined;
   const policy = a?.policy ?? field?.spec.policy ?? "";
+  const llmWaits = !a && field?.agreement === "llm_only" && policy === "critical";
   return (
     <tr
       className={`border-b border-rule align-top ${open ? "bg-sheet" : "hover:bg-sheet/60"}`}
@@ -638,15 +672,28 @@ function ValueRow({
           <button
             type="button"
             aria-expanded={open}
-            className="inline-flex items-baseline gap-1.5 text-left hover:underline"
+            className="inline-flex min-h-6 items-center gap-2 text-left hover:underline"
             onClick={(e) => {
               e.stopPropagation();
               onToggle();
             }}
           >
-            <span aria-hidden="true" className="w-4 flex-none text-base leading-none text-ink-2">
-              {open ? "▾" : "▸"}
-            </span>
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 14 14"
+              aria-hidden="true"
+              className={`flex-none text-ink-2 transition-transform ${open ? "rotate-90" : ""}`}
+            >
+              <path
+                d="M5 3.25L9.25 7L5 10.75"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
             {field.labels.arm}
           </button>
         ) : (
@@ -666,8 +713,13 @@ function ValueRow({
       >
         {quantity}
       </td>
-      <td className="py-2 pr-4 text-right whitespace-nowrap tabular-nums">
-        <span className={a ? "font-semibold" : ""}>{value ?? "Not reported"}</span>
+      <td
+        className="max-w-[14rem] py-2 pr-4 text-right break-words tabular-nums"
+        title={value && unit ? `${value}${unitGap(unit)}${unit}` : undefined}
+      >
+        <span className={`whitespace-nowrap ${a ? "font-semibold" : ""}`}>
+          {value ?? "Not reported"}
+        </span>
         {value && unit ? (
           <>
             {unitGap(unit)}
@@ -684,9 +736,12 @@ function ValueRow({
         ) : null}
       </td>
       <td className="py-2 pr-4">
-        <PolicyTag policy={policy} />
+        <PolicyText policy={policy} />
       </td>
-      <td className="py-2 pr-4 whitespace-nowrap text-ink-2">
+      <td
+        className={`py-2 pr-4 whitespace-nowrap ${llmWaits ? "font-medium text-marker-edge" : "text-ink-2"}`}
+        data-waits={llmWaits ? "true" : undefined}
+      >
         {edited && field ? (
           <button
             type="button"
@@ -706,17 +761,29 @@ function ValueRow({
       </td>
       <td className="py-2 whitespace-nowrap">
         {a ? (
-          reviewer ? (
-            <span title={acceptance ? formatDateTime(acceptance.accepted_at) : undefined}>
-              {reviewer}
-              <span className="text-ink-2">
-                {acceptance ? `, ${formatDate(acceptance.accepted_at)}` : ""}
-                {acceptance?.group ? " (group)" : ""}
+          <>
+            {reviewer ? (
+              <span title={acceptance ? formatDateTime(acceptance.accepted_at) : undefined}>
+                {reviewer}
+                <span className="text-ink-2">
+                  {acceptance ? `, ${formatDate(acceptance.accepted_at)}` : ""}
+                  {acceptance?.group ? " (group)" : ""}
+                </span>
               </span>
-            </span>
-          ) : (
-            <span className="text-ink-2">–</span>
-          )
+            ) : (
+              <span className="text-ink-2">–</span>
+            )}
+            {unverified ? (
+              <span
+                className="mt-0.5 flex items-center gap-1 text-xs text-exclude"
+                data-testid="row-unverified"
+                title={`Recorded at ledger event ${acceptance?.event_seq}, after the hash chain broke at event ${breakAt}.`}
+              >
+                <Mark term={VERDICTS.not_met} />
+                Unverified
+              </span>
+            ) : null}
+          </>
         ) : (
           <ToVerify />
         )}
