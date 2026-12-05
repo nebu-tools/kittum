@@ -225,7 +225,6 @@ ENGLISH = Language(
         "case series",
         "observational",
         "retrospective",
-        "longitudinal",
         "qualitative",
         "descriptive",
         "ecological",

@@ -1260,6 +1260,26 @@ def test_criterion_aware_off_criterion_verifies_supported_exclusions(
             "a non-randomized study",
             "off_criterion",
         ),
+        # Longitudinal studies can be trials; must not contradict trial criteria.
+        (
+            RCT_NO_KEYWORDS,
+            "This was a longitudinal study of 100 patients.",
+            "a longitudinal study",
+            "off_criterion",
+        ),
+        # "RCT" wording must trigger the same random-allocation guard as "Randomized controlled trial".
+        (
+            Criterion(
+                id="C_CHEMO",
+                slot="study_type",
+                text={"en": "RCT"},
+                decidable_at=("title_abstract",),
+                applies_to=(SCOPE,),
+            ),
+            "This was a cohort study. Participants were randomly assigned to two groups.",
+            "a cohort study",
+            "polarity",
+        ),
     ],
     ids=[
         "rct-no-keywords-not-controlled",
@@ -1278,6 +1298,8 @@ def test_criterion_aware_off_criterion_verifies_supported_exclusions(
         "negated-cohort-study-with-explicit-study-keyword",
         "clinical-trial-allows-single-arm",
         "clinical-trial-allows-non-randomized",
+        "longitudinal-study-can-be-trial",
+        "rct-abbreviation-enforces-random-allocation-guard",
     ],
 )
 def test_criterion_aware_off_criterion_keeps_unsupported_exclusions_unclear(

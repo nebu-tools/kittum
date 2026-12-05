@@ -388,12 +388,12 @@ def _requires_trial(criterion: Criterion) -> bool:
 
 def _design_wording_terms(criterion: Criterion) -> tuple[tuple[str, ...], ...]:
     """Trial-identifying terms of a study-type criterion's own wording (e.g. "randomized",
-    "trial", "randomized controlled trial"), excluding generic modifiers ("controlled", "blinded")
-    and generic nouns ("study", "design") so non-RCT criteria keep their own discriminating words
-    and negated alternative designs do not match on a generic noun."""
+    "trial", "rct", "randomized controlled trial"), excluding generic modifiers ("controlled",
+    "blinded") and generic nouns ("study", "design") so non-RCT criteria keep their own
+    discriminating words and negated alternative designs do not match on a generic noun."""
     own = _wording_terms(criterion)
     terms: set[tuple[str, ...]] = {
-        (t,) for t in own if t.startswith("random") or t in _TRIAL_IDENTIFIER_STEMS
+        (t,) for t in own if t.startswith("random") or t == "rct" or t in _TRIAL_IDENTIFIER_STEMS
     }
     if any(t.startswith("random") for t in own) and "trial" in own:
         terms.add(("randomiz", "controll", "trial"))
@@ -522,7 +522,7 @@ def _names_required_design(criterion: Criterion, source: str) -> bool:
     spelling, outside the other designs' own words, or for a randomized design any hint of
     random allocation ("RCT", "assigned by lottery", "Zufallsprinzip")."""
     own = _wording_terms(criterion)
-    if any(t.startswith("random") for t in own) and _RANDOM_ALLOCATION.search(_fold(source)):
+    if _requires_randomized(criterion) and _RANDOM_ALLOCATION.search(_fold(source)):
         return True
     tokens = _tokens(source)
     words = [_term(w) for w, *_ in tokens]
