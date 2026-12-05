@@ -4,7 +4,7 @@
 // still hashes to the recorded value: the server recomputes payload and event hashes, and reads
 // each artifact back from the store and hashes it again.
 import { useRouteContext } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import type { ArtifactCheck, CallPart, ModelCall, TracedEvent } from "../../data/schema.ts";
@@ -18,6 +18,99 @@ export const short = (hash: string, digits = 16) =>
     .slice(0, digits)
     .replace(/(.{4})/g, "$1 ")
     .trim();
+
+/** A hash shown as its first 8 and last 8 characters (`xxxxxxxx…xxxxxxxx`). */
+const abbreviateHash = (hash: string) =>
+  hash.length > 16 ? `${hash.slice(0, 8)}…${hash.slice(-8)}` : hash;
+
+/** Copies text using the async Clipboard API when available, falling back to a temporary
+ * textarea selection. Returns true only when a copy actually succeeded. */
+async function writeToClipboard(value: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      // Fall through to the selection fallback below.
+    }
+  }
+  if (typeof document === "undefined" || !document.body) return false;
+  const area = document.createElement("textarea");
+  area.value = value;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  area.style.pointerEvents = "none";
+  document.body.appendChild(area);
+  try {
+    area.select();
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    area.remove();
+  }
+}
+
+/** Copies a full hash to the clipboard with a brief confirmation or failure notice. */
+function CopyHashButton({ value, label }: { value: string; label?: string }) {
+  const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mounted = useRef(true);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
+  );
+  return (
+    <button
+      type="button"
+      aria-label={label ? `Copy full ${label}` : "Copy full hash"}
+      className={`flex-none text-xs underline underline-offset-2 ${
+        status === "failed"
+          ? "text-exclude decoration-exclude/50 hover:decoration-exclude"
+          : "text-petrol decoration-petrol/40 hover:decoration-petrol"
+      }`}
+      onClick={() => {
+        void writeToClipboard(value).then((ok) => {
+          if (!mounted.current) return;
+          setStatus(ok ? "copied" : "failed");
+          if (timer.current) clearTimeout(timer.current);
+          timer.current = setTimeout(() => {
+            if (mounted.current) setStatus("idle");
+          }, 2000);
+        });
+      }}
+    >
+      <span aria-live="polite">
+        {status === "copied" ? "Copied" : status === "failed" ? "Copy failed" : "Copy"}
+      </span>
+    </button>
+  );
+}
+
+/** An abbreviated hash (`xxxxxxxx…xxxxxxxx`) paired with a Copy button for the full value. */
+export function CopyableHash({
+  value,
+  label,
+  className = "text-xs",
+}: {
+  value: string | null | undefined;
+  label?: string;
+  className?: string;
+}) {
+  if (!value) return <span>Nothing</span>;
+  return (
+    <span className="inline-flex items-baseline gap-2.5">
+      <code className={`font-mono tabular-nums ${className}`} title={value}>
+        {abbreviateHash(value)}
+      </code>
+      <CopyHashButton value={value} {...(label ? { label } : {})} />
+    </span>
+  );
+}
 
 const bytesLabel = (n: number) => `${n.toLocaleString("en-GB")} bytes`;
 
@@ -119,17 +212,23 @@ function HashRow({ label, hash, children }: { label: string; hash: string; child
   const [open, setOpen] = useState(false);
   return (
     <div className="border-t border-rule py-1.5 first:border-t-0">
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        className="grid w-full grid-cols-[7rem_minmax(0,1fr)] gap-x-4 text-left text-xs tabular-nums"
-      >
-        <span className="text-ink-2">{label}</span>
-        <span className="break-all text-petrol underline decoration-petrol/40 underline-offset-2">
-          {hash}
-        </span>
-      </button>
+      <div className="grid grid-cols-[7rem_minmax(0,1fr)_auto] items-baseline gap-x-4 text-xs tabular-nums">
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          className="col-span-2 grid grid-cols-[7rem_minmax(0,1fr)] gap-x-4 text-left"
+        >
+          <span className="text-ink-2">{label}</span>
+          <code
+            className="font-mono text-petrol underline decoration-petrol/40 underline-offset-2 hover:decoration-petrol"
+            title={hash}
+          >
+            {abbreviateHash(hash)}
+          </code>
+        </button>
+        <CopyHashButton value={hash} label={label.toLowerCase()} />
+      </div>
       {open ? <div className="mt-1.5 ml-[8rem]">{children}</div> : null}
     </div>
   );
@@ -222,7 +321,10 @@ function ArtifactContent({ caller, sha256 }: { caller: Caller; sha256: string })
   };
   return (
     <div className="mt-1.5 border-l-2 border-rule-strong pl-3" data-testid="artifact-content">
-      <p className="text-xs break-all text-ink-3 tabular-nums">SHA-256 {sha256}</p>
+      <p className="flex items-baseline gap-2 text-xs text-ink-3 tabular-nums">
+        <span>SHA-256</span>
+        <CopyableHash value={sha256} label="artifact SHA-256" />
+      </p>
       {pdf ? (
         <button
           type="button"
@@ -432,7 +534,10 @@ function StoredRequest({ part, caller }: { part: CallPart; caller: Caller }) {
         <summary className="cursor-default text-xs text-ink-2">The bytes as stored</summary>
         <Block label="Request bytes">{text}</Block>
       </details>
-      <p className="text-xs break-all text-ink-3 tabular-nums">SHA-256 {part.sha256}</p>
+      <p className="flex items-baseline gap-2 text-xs text-ink-3 tabular-nums">
+        <span>SHA-256</span>
+        <CopyableHash value={part.sha256} label="request SHA-256" />
+      </p>
       <ArtifactCheckLine check={check} />
     </section>
   );
@@ -479,7 +584,10 @@ function StoredResponse({ part, caller }: { part: CallPart; caller: Caller }) {
         <summary className="cursor-default text-xs text-ink-2">The bytes as stored</summary>
         <Block label="Response bytes">{text}</Block>
       </details>
-      <p className="text-xs break-all text-ink-3 tabular-nums">SHA-256 {part.sha256}</p>
+      <p className="flex items-baseline gap-2 text-xs text-ink-3 tabular-nums">
+        <span>SHA-256</span>
+        <CopyableHash value={part.sha256} label="response SHA-256" />
+      </p>
       <ArtifactCheckLine check={check} />
     </section>
   );

@@ -6,6 +6,7 @@ import { Fragment, useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 
 import type {
+  AsOf,
   LedgerSummary,
   PairAgreement,
   PrismaFlow,
@@ -22,7 +23,7 @@ import { useKeys } from "../../ui/keys.ts";
 import { Page } from "../../ui/Page.tsx";
 import { Help } from "../../ui/Help.tsx";
 import { Panel } from "../../ui/Panel.tsx";
-import { Mark, NOT_DONE, Status, VERDICTS } from "../../ui/Status.tsx";
+import { Mark, NOT_DONE, RECORDED, Status, VERDICTS } from "../../ui/Status.tsx";
 import { useProject } from "../project.tsx";
 
 const STAGE_LABEL = { title_abstract: "Title and abstract", full_text: "Full text" } as const;
@@ -42,8 +43,9 @@ export function ProgressScreen() {
   const { project, protocol, me, seesLeadData, labels, scopeLabel } = useProject();
   const [progress, setProgress] = useState<Progress | null>(null);
   const [ledger, setLedger] = useState<LedgerSummary | null>(null);
-  // The ledger's PRISMA flow per scope: retrieval and studies included, for the lead.
-  const [flows, setFlows] = useState<ReadonlyArray<PrismaFlow> | null>(null);
+  // The ledger's PRISMA flow per scope and head event: retrieval, studies included, and as-of seq.
+  const [asOf, setAsOf] = useState<AsOf | null>(null);
+  const flows = asOf?.flows ?? null;
   // Each stage as the lead's screening table has it: who decided what, and when.
   const [tables, setTables] = useState<ReadonlyArray<ScreeningTable>>([]);
   const [notice, setNotice] = useState<string | null>(null);
@@ -69,8 +71,8 @@ export function ProgressScreen() {
         () => live && setLedger(null),
       );
       run(workbench.asOf({ ...caller, cutoffSeq: null })).then(
-        (a) => live && setFlows(a.flows),
-        () => live && setFlows(null),
+        (a) => live && setAsOf(a),
+        () => live && setAsOf(null),
       );
       Promise.all(
         project.stages.map((s) =>
@@ -155,6 +157,10 @@ export function ProgressScreen() {
   const stageName = (s: StageProgressView) =>
     `${STAGE_LABEL[s.stage.stage]}${multiScope ? `, ${scopeLabel(s.stage.scope_id)}` : ""}`;
 
+  const asOfSeq = asOf?.head_seq ?? ledger?.events ?? ledger?.checked_through_seq ?? null;
+  const asOfAt = asOf?.cutoff_recorded_at ?? null;
+  const unverified = ledger !== null && !ledger.ok;
+
   return (
     <Page
       kind="data"
@@ -163,6 +169,15 @@ export function ProgressScreen() {
         <>
           <span>{lead ? "The whole review" : "Your own work"}</span>
           {progress ? <Summary progress={progress} lead={lead} /> : null}
+          {asOfSeq !== null ? (
+            <span
+              className="mt-0.5 block text-sm text-ink-2 tabular-nums"
+              data-testid="progress-as-of"
+            >
+              Figures as of ledger event {asOfSeq}
+              {asOfAt ? `, ${formatDateTime(asOfAt)}` : ""}.
+            </span>
+          ) : null}
           {ledger && !ledger.ok ? (
             <span className="mt-1 block text-exclude" data-testid="ledger">
               These figures rest on ledger events after event{" "}
@@ -214,6 +229,7 @@ export function ProgressScreen() {
               flows={flows}
               projectId={project.id}
               stageName={stageName}
+              unverified={unverified}
             />
           ) : null}
           {/* Raise what the lead acts on: the quality checks, when a documented stage has them.
@@ -317,11 +333,13 @@ function OpenWork({
   flows,
   projectId,
   stageName,
+  unverified,
 }: {
   progress: Progress;
   flows: ReadonlyArray<PrismaFlow> | null;
   projectId: string;
   stageName: (s: StageProgressView) => string;
+  unverified: boolean;
 }) {
   type Item = { key: string; text: string; to?: keyof typeof WORK_ROUTES };
   const items: Item[] = [];
@@ -377,9 +395,17 @@ function OpenWork({
     >
       <h2 className="text-md font-semibold">Next:</h2>
       {items.length === 0 ? (
-        <Status term={VERDICTS.met}>
-          <span className="text-md text-ink">Nothing is open. Every stage is decided.</span>
-        </Status>
+        unverified ? (
+          <Status term={RECORDED}>
+            <span className="text-md text-ink-2">
+              Nothing open as recorded (ledger unverified).
+            </span>
+          </Status>
+        ) : (
+          <Status term={VERDICTS.met}>
+            <span className="text-md text-ink">Nothing is open. Every stage is decided.</span>
+          </Status>
+        )
       ) : (
         items.map((item) => (
           <span key={item.key} className="inline-flex items-center gap-2 text-md">
@@ -444,7 +470,7 @@ function Count({
       params={{ projectId: links.projectId }}
       search={{ count, ...(scope ? { scope } : {}) }}
       title="Open these records"
-      className="text-petrol underline-offset-4 hover:underline"
+      className="text-petrol underline decoration-petrol/40 underline-offset-4 hover:decoration-petrol"
     >
       {text}
     </Link>
@@ -801,6 +827,10 @@ const missed = (estimate: number, upper: number) => ({
   upper: Math.ceil(upper - 1e-9),
 });
 
+/** A 95% upper bound of at least 2.5% of the excluded population is high (DESIGN.md). */
+const isHighMissedBound = (upper: number, population: number) =>
+  population > 0 && upper > 0 && upper / population >= 0.025;
+
 /** The screening mode in words, with what it means in the hover. */
 function ModeName({ view }: { view: StageProgressView }) {
   const working = view.status.metrics?.documentation === "working";
@@ -901,7 +931,18 @@ function Quality({
         <Panel
           label="Quality checks"
           title="Quality checks"
-          summary={<SharedMode views={complete} />}
+          summary={
+            unverified ? (
+              <>
+                <SharedMode views={complete} />
+                <span className="ml-2 text-ink-2">
+                  Recorded figures only; the ledger does not verify.
+                </span>
+              </>
+            ) : (
+              <SharedMode views={complete} />
+            )
+          }
           testId="quality"
         >
           <div>
@@ -963,9 +1004,11 @@ function Quality({
                               {audit.sentinels} placed, none decided
                             </span>
                           ) : wrong === 0 ? (
-                            <Status term={VERDICTS.met}>
-                              {unverified ? "Recorded as correct" : "All correct"}
-                            </Status>
+                            unverified ? (
+                              <Status term={RECORDED}>Recorded as correct (unverified)</Status>
+                            ) : (
+                              <Status term={VERDICTS.met}>All correct</Status>
+                            )
                           ) : (
                             <Status term={VERDICTS.not_met}>{wrong} wrong</Status>
                           )}
@@ -979,7 +1022,11 @@ function Quality({
                           {audit.audit_samples === 0 ? (
                             <span className="text-ink-2">No sample</span>
                           ) : left === 0 ? (
-                            <Status term={VERDICTS.met}>Done</Status>
+                            unverified ? (
+                              <Status term={RECORDED}>Recorded as done (unverified)</Status>
+                            ) : (
+                              <Status term={VERDICTS.met}>Done</Status>
+                            )
                           ) : (
                             <Status term={NOT_DONE}>{left} to screen</Status>
                           )}
@@ -987,15 +1034,27 @@ function Quality({
                       </td>
                       <td className="py-2 pr-4 align-top">
                         {e && m ? (
-                          <>
-                            <span className="text-md font-semibold whitespace-nowrap">
-                              Estimate {m.estimate}
-                            </span>
-                            <span className="block text-sm whitespace-nowrap text-ink-2">
-                              95% bound: up to {m.upper} of{" "}
-                              <Help text={frame(view)}>{audit.excluded_population}</Help>
-                            </span>
-                          </>
+                          isHighMissedBound(m.upper, audit.excluded_population) ? (
+                            <div data-high-bound="true">
+                              <span className="text-md font-semibold whitespace-nowrap text-ink">
+                                95% bound: up to {m.upper} of{" "}
+                                <Help text={frame(view)}>{audit.excluded_population}</Help>
+                              </span>
+                              <span className="block text-sm whitespace-nowrap text-ink-2">
+                                Estimate {m.estimate}
+                              </span>
+                            </div>
+                          ) : (
+                            <div>
+                              <span className="text-md font-semibold whitespace-nowrap">
+                                Estimate {m.estimate}
+                              </span>
+                              <span className="block text-sm whitespace-nowrap text-ink-2">
+                                95% bound: up to {m.upper} of{" "}
+                                <Help text={frame(view)}>{audit.excluded_population}</Help>
+                              </span>
+                            </div>
+                          )
                         ) : (
                           <span className="text-sm text-ink-2">No estimate yet</span>
                         )}
@@ -1186,6 +1245,13 @@ function StageDetail({ view, names }: { view: StageProgressView; names: Map<stri
               </Help>
             </dt>
             <dd className="text-lg font-semibold tabular-nums">{metrics.reveals_shown}</dd>
+            {metrics.reveals_shown > 0 ? (
+              <dd className="mt-0.5 text-xs text-ink-2" data-testid="reveals-note">
+                {metrics.reveals_shown > view.status.screened
+                  ? `Counted per screener decision (two screeners per record, plus any re-decisions), so this exceeds the ${plural(view.status.screened, "record")} screened.`
+                  : "Counted per screener decision, not per record."}
+              </dd>
+            ) : null}
           </div>
           <div>
             <dt className="text-sm text-ink-2">
@@ -1245,7 +1311,7 @@ function People({
       label="Who decided what"
       title="Who decided what"
       summary={peopleSummary}
-      fold="closed"
+      fold="open"
       testId="people"
     >
       <div>

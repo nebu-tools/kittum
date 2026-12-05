@@ -99,6 +99,8 @@ export const JUDGEMENTS: Record<Judgement, Term> = {
 export const WAITS: Term = { glyph: "!", label: "Waits for you", tone: "waits" };
 /** Not done yet, or missing. */
 export const NOT_DONE: Term = { glyph: "○", label: "Not done", tone: "neutral" };
+/** Recorded in the ledger without vouching for chain integrity (used when the chain is broken). */
+export const RECORDED: Term = { glyph: "·", label: "Recorded", tone: "neutral" };
 
 export const ADOPTED: Term = { glyph: check, label: "Adopted as evidence", tone: "petrol" };
 export const ACCEPTED: Term = { glyph: check, label: "Accepted", tone: "include" };

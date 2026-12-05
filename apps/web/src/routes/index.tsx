@@ -69,9 +69,11 @@ function Projects() {
             actions={create}
           >
             {/* The list is the sheet on the desk: the one raised surface of the page. */}
-            <ol className="overflow-hidden rounded-[6px] bg-raised shadow-raised">
+            <ol
+              className={`overflow-hidden rounded-[6px] bg-raised shadow-raised ${projects.length === 1 ? "max-w-[780px]" : ""}`}
+            >
               {projects.map((project) => (
-                <ProjectRow key={project.id} project={project} />
+                <ProjectRow key={project.id} project={project} single={projects.length === 1} />
               ))}
             </ol>
           </Page>
@@ -94,7 +96,7 @@ function Projects() {
  * screener's progress. A known screener gets their own queue and a Resume button; on a browser
  * that does not know who is here, each screener's row offers to screen as them (there is no
  * sign-in: each person picks their name); the lead sees the progress without actions. */
-function ProjectRow({ project }: { project: ProjectSummary }) {
+function ProjectRow({ project, single }: { project: ProjectSummary; single: boolean }) {
   const { workbench } = Route.useRouteContext();
   const title = project.title ?? project.name;
   const lead = project.members.find((m) => m.roles.includes("lead"));
@@ -119,8 +121,13 @@ function ProjectRow({ project }: { project: ProjectSummary }) {
     .join(", ");
   return (
     <li
-      className="grid grid-cols-[minmax(0,640px)_minmax(0,1fr)] gap-x-12 border-b border-rule px-6 py-5 last:border-b-0"
+      className={
+        single
+          ? "flex flex-col gap-5 border-b border-rule px-6 py-5 last:border-b-0"
+          : "grid grid-cols-[minmax(0,640px)_minmax(0,1fr)] gap-x-12 border-b border-rule px-6 py-5 last:border-b-0"
+      }
       data-testid="review-row"
+      data-layout={single ? "single" : "split"}
     >
       <div className="min-w-0">
         <Link
@@ -135,16 +142,28 @@ function ProjectRow({ project }: { project: ProjectSummary }) {
           </span>
         </Link>
         <p className="mt-1 text-sm text-ink-2">
-          {me
-            ? `Your role: ${me.roles.map((r) => ROLE_LABELS[r]).join(", ")}.`
-            : lead
-              ? `Led by ${lead.display_name}${team ? `, with ${team}` : ""}.`
-              : "No methods lead yet."}{" "}
+          {me ? (
+            <>
+              Remembered as <span className="font-medium text-ink">{me.display_name}</span> (
+              {me.roles.map((r) => ROLE_LABELS[r]).join(", ")}).
+            </>
+          ) : lead ? (
+            `Led by ${lead.display_name}${team ? `, with ${team}` : ""}.`
+          ) : (
+            "No methods lead yet."
+          )}{" "}
           {project.protocol
             ? `Protocol version ${project.protocol.version_label}, started ${formatDate(project.created_at)}.`
             : `No protocol yet, started ${formatDate(project.created_at)}.`}
         </p>
-        <p className="mt-1.5 -ml-2 flex flex-wrap items-center gap-1">
+        <p className="mt-2 flex flex-wrap items-center gap-1.5">
+          <Link
+            to="/p/$projectId"
+            params={{ projectId: project.id }}
+            className="inline-flex h-7 items-center rounded-[4px] border border-rule-strong bg-sheet px-2.5 text-xs font-medium text-ink hover:border-ink-3 hover:bg-sheet-2"
+          >
+            Open review
+          </Link>
           {(
             [
               ["/p/$projectId/setup", "Workflow"],
@@ -163,7 +182,7 @@ function ProjectRow({ project }: { project: ProjectSummary }) {
           ))}
         </p>
       </div>
-      <div className="min-w-0 text-sm">
+      <div className={`min-w-0 text-sm ${single ? "border-t border-rule pt-4" : ""}`}>
         {stages.length === 0 ? (
           <p className="text-ink-2">
             {project.protocol ? "Setting up; no screening stage is open yet." : "Setting up."}

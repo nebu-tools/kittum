@@ -1,7 +1,7 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { Menu } from "@base-ui/react/menu";
 import { createFileRoute, Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import type { Member, ProjectSummary, Role } from "../../../data/schema.ts";
 import { run } from "../../../data/workbench.ts";
@@ -12,7 +12,7 @@ import {
   rememberReviewer,
   ROLE_LABELS,
 } from "../../../screens/project.tsx";
-import type { ProjectState } from "../../../screens/project.tsx";
+import type { LedgerMarkState, ProjectState } from "../../../screens/project.tsx";
 import { Key } from "../../../ui/Key.tsx";
 import { Mark, VERDICTS } from "../../../ui/Status.tsx";
 import { useKeys } from "../../../ui/keys.ts";
@@ -133,9 +133,28 @@ function Layout({ state, onSwitch }: { state: ProjectState; onSwitch: () => void
     );
   });
   const groups = new Set(nav.map((n) => n.group)).size;
+  const pathname = useLocation({ select: (l) => l.pathname });
   const [chord, setChord] = useState(false);
   const [help, setHelp] = useState(false);
+  const [ledgerOverride, setLedgerOverride] = useState<{
+    readonly gen: number;
+    readonly path: string;
+    readonly status: LedgerMarkState | null;
+  }>({ gen: 0, path: "", status: null });
   const { theme, toggle } = useTheme();
+
+  const notifyLedger = useCallback(
+    (status?: LedgerMarkState) => {
+      setLedgerOverride((prev) => ({
+        gen: prev.gen + 1,
+        path: pathname,
+        status: status ?? null,
+      }));
+    },
+    [pathname],
+  );
+
+  const contextState = useMemo(() => ({ ...state, notifyLedger }), [state, notifyLedger]);
 
   useKeys(
     (event) => {
@@ -160,7 +179,7 @@ function Layout({ state, onSwitch }: { state: ProjectState; onSwitch: () => void
   );
 
   return (
-    <ProjectContext value={state}>
+    <ProjectContext value={contextState}>
       <div className="flex h-full flex-col">
         <header className="flex h-10 flex-none items-center gap-3 border-b border-rule bg-sheet px-3">
           <Link to="/" className="px-1 text-sm font-semibold tracking-[-0.01em] text-petrol">
@@ -203,7 +222,12 @@ function Layout({ state, onSwitch }: { state: ProjectState; onSwitch: () => void
             </span>
           ) : null}
           {seesLeadData ? (
-            <LedgerMark projectId={state.project.id} actorId={state.me.actor_id} />
+            <LedgerMark
+              projectId={state.project.id}
+              actorId={state.me.actor_id}
+              path={pathname}
+              override={ledgerOverride}
+            />
           ) : null}
           <Identity member={state.me} onSwitch={onSwitch} />
           <button
@@ -523,26 +547,56 @@ function IdentityPicker({
 
 /** The ledger's state on every lead screen: a quiet check while it verifies, a red mark that
  * opens the audit when it does not. */
-function LedgerMark({ projectId, actorId }: { projectId: string; actorId: string }) {
+function LedgerMark({
+  projectId,
+  actorId,
+  path,
+  override,
+}: {
+  projectId: string;
+  actorId: string;
+  path: string;
+  override: {
+    readonly gen: number;
+    readonly path: string;
+    readonly status: LedgerMarkState | null;
+  };
+}) {
   const { workbench } = Route.useRouteContext();
-  // Checked again on every screen change, so a new check on Audit shows here too.
-  const path = useLocation({ select: (l) => l.pathname });
-  const [ledger, setLedger] = useState<{ ok: boolean; seq: number | null } | null>(null);
+  // Checked again on every screen change and whenever Audit verifies the chain again.
+  // An explicit status from `notifyLedger(status)` advances `override.gen`, cancelling any
+  // in-flight header fetch so a slower older response can never overwrite the newer result.
+  const samePathOverride = override.path === path ? override.status : null;
+  const [fetched, setFetched] = useState<{
+    readonly gen: number;
+    readonly path: string;
+    readonly status: LedgerMarkState | null;
+  } | null>(null);
   useEffect(() => {
+    if (samePathOverride) return;
     let live = true;
+    const gen = override.gen;
     run(workbench.ledger({ projectId, as: actorId })).then(
-      (l) =>
-        live &&
-        setLedger({
-          ok: l.ok,
-          seq: l.ok ? (l.checked_through_seq ?? null) : (l.verify?.first_bad_seq ?? null),
-        }),
-      () => live && setLedger(null),
+      (l) => {
+        if (!live) return;
+        setFetched({
+          gen,
+          path,
+          status: {
+            ok: l.ok,
+            seq: l.ok ? (l.checked_through_seq ?? null) : (l.verify?.first_bad_seq ?? null),
+          },
+        });
+      },
+      () => live && setFetched({ gen, path, status: null }),
     );
     return () => {
       live = false;
     };
-  }, [workbench, projectId, actorId, path]);
+  }, [workbench, projectId, actorId, path, override.gen, samePathOverride]);
+  const freshFetch =
+    fetched && fetched.gen === override.gen && fetched.path === path ? fetched.status : null;
+  const ledger = samePathOverride ?? freshFetch ?? override.status ?? fetched?.status ?? null;
   if (!ledger) return null;
   return (
     <Link
