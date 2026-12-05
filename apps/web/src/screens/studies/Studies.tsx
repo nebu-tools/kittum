@@ -103,7 +103,7 @@ export function StudiesScreen() {
   const [detailOpen, setDetailOpen] = useState(false);
   const [showAllSingles, setShowAllSingles] = useState(false);
   const [showAllLinked, setShowAllLinked] = useState(false);
-  const [expandedStudies, setExpandedStudies] = useState<ReadonlySet<string>>(new Set());
+  const [studyExpansion, setStudyExpansion] = useState<ReadonlyMap<string, boolean>>(new Map());
   /** The open record's enrichment, under the occurrence it belongs to. */
   const [detail, setDetail] = useState<{
     readonly id: string;
@@ -757,15 +757,14 @@ export function StudiesScreen() {
                             prevStatus = statusText;
                             const first = ids[0];
                             const selectedHere = ids.some((id) => isCurrent(id) || marked.has(id));
-                            const isOpen = expandedStudies.has(group.studyId) || selectedHere;
+                            const explicit = studyExpansion.get(group.studyId);
+                            const isOpen = explicit ?? selectedHere;
                             const toggleStudy = () => {
-                              setExpandedStudies((prev) => {
-                                const next = new Set(prev);
-                                if (next.has(group.studyId)) next.delete(group.studyId);
-                                else next.add(group.studyId);
-                                return next;
-                              });
-                              if (!isOpen && first) select(first);
+                              const nextOpen = !isOpen;
+                              setStudyExpansion((prev) =>
+                                new Map(prev).set(group.studyId, nextOpen),
+                              );
+                              if (nextOpen && first) select(first);
                             };
                             return (
                               <LinkedStudy

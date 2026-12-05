@@ -370,7 +370,8 @@ def _attempt(raw: dict[str, Any], *, fallback_at: datetime | None = None) -> Att
             found=raw.get("found"),
             attempted_at=attempted_at,
         )
-    attempt = AcquisitionAttempt.model_validate(raw)
+    payload = {k: v for k, v in raw.items() if k != "attempted_at"}
+    attempt = AcquisitionAttempt.model_validate(payload)
     return AttemptView(
         source=attempt.source,
         url=attempt.url,

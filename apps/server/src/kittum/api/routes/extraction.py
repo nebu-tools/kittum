@@ -22,8 +22,10 @@ from kittum.api.routes.projects import Viewer  # noqa: TC001  FastAPI resolves i
 from kittum.app import (
     LifecycleError,
     NotLead,
+    RetrievalItem,
     check_extractable,
     require_lead,
+    retrieval,
     visible_reports,
 )
 from kittum.core import Id, NotFoundError, Record
@@ -149,13 +151,45 @@ def list_models_route(project_id: Id, ctx: Context) -> list[str]:  # noqa: ARG00
     return sorted(ctx.backends)
 
 
+def _retrieval_by_report(tx: Tx, ctx: AppContext, project_id: Id) -> dict[Id, RetrievalItem]:
+    """Corpus report metadata indexed by report id, or empty when no corpus exists yet."""
+    try:
+        return {item.report_id: item for item in retrieval(tx, project_id, ctx.screening())}
+    except LifecycleError:
+        return {}
+
+
+def _enrich_report_info(info: ReportInfo, item: RetrievalItem | None) -> ReportInfo:
+    """Fill missing title/authors/year from authoritative corpus metadata."""
+    if item is None:
+        return info
+    updates: dict[str, object] = {}
+    if not info.title and item.title:
+        updates["title"] = item.title
+    if not info.authors and item.authors:
+        updates["authors"] = item.authors
+    if info.year is None and item.year is not None:
+        updates["year"] = item.year
+    return info.model_copy(update=updates) if updates else info
+
+
 @router.get("/runs", operation_id="listExtractionRuns")
 def list_runs_route(project_id: Id, viewer: Viewer, ctx: Context) -> list[RunListing]:
     """The project's runs the viewer may see, newest first, with their report and review counts."""
     with ctx.db.transaction() as tx:
         runs = list_runs(tx, project_id)
         shown = visible_reports(tx, project_id, viewer, [r.run.report_id for r in runs])
-        return [r for r in runs if r.run.report_id in shown]
+        visible = [r for r in runs if r.run.report_id in shown]
+        needs_meta = any(not r.report.authors or r.report.year is None for r in visible)
+        by_report = _retrieval_by_report(tx, ctx, project_id) if needs_meta else {}
+        return [
+            r.model_copy(
+                update={"report": _enrich_report_info(r.report, by_report.get(r.run.report_id))}
+            )
+            if by_report
+            else r
+            for r in visible
+        ]
 
 
 @router.post("/runs", operation_id="requestExtractionRun", status_code=202)
@@ -164,11 +198,23 @@ def request_run_route(project_id: Id, body: RunBody, ctx: Context) -> Extraction
     (403 otherwise; 409 unless the report is included at full text and the layer is its full
     text's). Retrying with the same `command_id` returns the same run."""
     commands = _commands(ctx)
-    request = RunRequest(project_id=project_id, **body.model_dump())
     with _errors(), ctx.db.transaction() as tx:
         require_lead(tx, project_id, body.actor_id)
         check_extractable(
             tx, project_id, body.report_id, body.layer_id, ctx.screening(), ctx.artifacts
+        )
+        by_report = _retrieval_by_report(tx, ctx, project_id)
+        enriched = _enrich_report_info(body.report, by_report.get(body.report_id))
+        request = RunRequest(
+            command_id=body.command_id,
+            project_id=project_id,
+            actor_id=body.actor_id,
+            layer_id=body.layer_id,
+            study_id=body.study_id,
+            report_id=body.report_id,
+            extraction_schema=body.extraction_schema,
+            agent=body.agent,
+            report=enriched,
         )
         return request_run(tx, commands, request, clock=ctx.clock)
 
@@ -193,8 +239,21 @@ def list_fields_route(
 def get_review_route(project_id: Id, run_id: Id, viewer: Viewer, ctx: Context) -> ExtractionReview:
     """The extraction screen: the report, its layer, every anchor, and the fields."""
     with _errors(), ctx.db.transaction() as tx:
-        _visible_run(tx, project_id, run_id, viewer)
-        return review(tx, project_id, run_id, artifacts=ctx.artifacts)
+        run = _visible_run(tx, project_id, run_id, viewer)
+        found = review(tx, project_id, run_id, artifacts=ctx.artifacts)
+        if not found.report.authors or found.report.year is None:
+            item = _retrieval_by_report(tx, ctx, project_id).get(run.report_id)
+            if item is not None:
+                updates: dict[str, object] = {}
+                if not found.report.authors and item.authors:
+                    updates["authors"] = item.authors
+                if found.report.year is None and item.year is not None:
+                    updates["year"] = item.year
+                if updates:
+                    found = found.model_copy(
+                        update={"report": found.report.model_copy(update=updates)}
+                    )
+        return found
 
 
 @router.post("/fields/{field_id}/accept", operation_id="acceptExtractionField")

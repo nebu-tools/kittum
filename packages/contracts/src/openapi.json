@@ -8894,6 +8894,14 @@
       "ReportSummary": {
         "additionalProperties": false,
         "properties": {
+          "authors": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Authors",
+            "type": "array"
+          },
           "citation": {
             "title": "Citation",
             "type": "string"
@@ -8915,6 +8923,17 @@
           "title": {
             "title": "Title",
             "type": "string"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
           }
         },
         "required": [

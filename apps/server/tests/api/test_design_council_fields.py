@@ -9,6 +9,7 @@ from kittum.api.routes.enrichment import (
     RetrievalStatusRequest,
     StartOpenAccessRequest,
 )
+from kittum.api.routes.extraction import _enrich_report_info
 from kittum.api.routes.search import ImportSearchRequest
 from kittum.app import (
     AttemptView,
@@ -270,3 +271,24 @@ def test_appraisal_and_extraction_report_carry_authors_year_and_appraiser_metada
     assert "authors" in AppraisalScreen.model_fields
     assert "year" in AppraisalScreen.model_fields
     assert ReviewLayer is not None
+
+
+def test_extraction_enrich_report_info_populates_authors_and_year() -> None:
+    item = RetrievalItem(
+        item_ref="report:1",
+        report_id=new_id(),
+        study_id=new_id(),
+        title="Cluster trial",
+        authors=("Gerber F", "Lejone TI"),
+        journal="BMC Medicine",
+        year=2026,
+        doi="10.1/trial",
+        pmid="39000123",
+        registry_ids=(),
+        outcomes={"main": {"full_text": "include"}},
+        full_text=None,
+    )
+    enriched = _enrich_report_info(ReportInfo(study_label="10.1/trial"), item)
+    assert enriched.title == "Cluster trial"
+    assert enriched.authors == ("Gerber F", "Lejone TI")
+    assert enriched.year == 2026

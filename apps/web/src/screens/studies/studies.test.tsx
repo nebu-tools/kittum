@@ -356,6 +356,14 @@ describe("studies", () => {
       .toHaveTextContent("MergedSame DOI 10.1/sms. The methods lead confirmed it.");
     await expect.element(group.getByTestId("study-record").first()).not.toBeVisible();
 
+    // Clicking the row toggle opens a linked study (even selecting its first record), and clicking
+    // it again collapses it cleanly instead of staying stuck open.
+    const secondToggle = secondGroup.getByRole("button", { name: /records/ });
+    await secondToggle.click();
+    await expect.element(secondGroup.getByTestId("study-record").first()).toBeVisible();
+    await secondToggle.click();
+    await expect.element(secondGroup.getByTestId("study-record").first()).not.toBeVisible();
+
     // From the top: the proposal, then the folded group's first record, which unfolds it.
     for (let i = 0; i < 8; i++) await press("k");
     await expect.element(page.getByTestId("proposal")).toHaveAttribute("aria-current", "true");
