@@ -1,8 +1,8 @@
 """Documents for the workbench viewer: upload, pages, page images, word boxes, and anchors.
 
 The viewer shows a page as a PNG and lays an invisible text layer over it from the word boxes.
-Boxes are in unrotated PDF points; multiply by the image scale to get pixels. Offsets are Unicode
-code points into the layer text; the browser converts its UTF-16 positions.
+Boxes are in PDF points on the page as displayed; multiply by the image scale to get pixels. Offsets
+are Unicode code points into the layer text; the browser converts its UTF-16 positions.
 """
 
 from typing import TYPE_CHECKING, Annotated
@@ -161,7 +161,7 @@ def render_document_page(
     ctx: Context,
     scale: Annotated[float, Query(ge=MIN_SCALE, le=MAX_SCALE)] = 1.0,
 ) -> Response:
-    """The page, unrotated, at `scale` pixels per PDF point."""
+    """The page, as displayed, at `scale` pixels per PDF point."""
     with ctx.db.transaction() as tx:
         try:
             png = render_page(tx, ctx.artifacts, get_document(tx, document_id), page, scale)

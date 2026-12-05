@@ -18,18 +18,12 @@ readable PDF and `document.acquisition_attempted` otherwise.
 """
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from datetime import datetime
+from typing import TYPE_CHECKING, Literal
 
-from kittum.core import Clock, Id, NotFoundError, new_id
+from kittum.core import Clock, Id, NotFoundError, Record, Sha256, new_id
 from kittum.documents.matching import check_report
-from kittum.documents.model import (
-    Acquisition,
-    AcquisitionAttempt,
-    AcquisitionOutcome,
-    ExpectedReport,
-    FullTextLocation,
-)
-from kittum.documents.store import NotAPdf, get_document, ingest
+from kittum.documents.store import Document, NotAPdf, get_document, ingest
 from kittum.gateway import Gateway, GatewayError, HttpRequest, SourceUnavailable, source_message
 from kittum.ledger import EventDraft, Ledger
 
@@ -37,9 +31,57 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from kittum.db import Tx
-    from kittum.documents.model import Document
     from kittum.gateway import HttpResponse
     from kittum.storage import ArtifactStore
+
+
+class FullTextLocation(Record):
+    """One place the full-text waterfall may fetch a PDF from."""
+
+    source: str  # "europepmc", "unpaywall", "openalex", "publisher", ...
+    url: str
+    licence: str | None = None  # as the source states it, e.g. "cc by"
+    terms_url: str | None = None
+
+
+class ExpectedReport(Record):
+    """The record a fetched PDF must be the report of (`kittum.documents.check_report`)."""
+
+    doi: str | None = None
+    title: str | None = None
+    refused: tuple[str, ...] = ()
+    """Artifact hashes of PDFs a reviewer said are not this record's report: refused from any URL."""
+
+
+class AcquisitionAttempt(Record):
+    source: str
+    url: str
+    status: int | None  # None when the source gave no response
+    outcome: Literal[
+        "acquired", "http_error", "not_pdf", "unreadable_pdf", "unavailable", "wrong_document"
+    ]
+    body_hash: Sha256 | None = None
+    licence: str | None = None  # the location's, as its source states it
+    error: str | None = None  # why an unavailable source gave no response
+    check: str | None = None  # what the check against the record found, when it ran
+    message: str | None = None  # what the source said about a failure, when it said anything
+
+
+class Acquisition(Record):
+    id: Id
+    project_id: Id
+    document: Document
+    source: str
+    url: str | None
+    licence: str | None
+    terms_url: str | None
+    acquired_at: datetime
+
+
+class AcquisitionOutcome(Record):
+    acquisition: Acquisition | None  # None when every location failed
+    attempts: tuple[AcquisitionAttempt, ...]
+
 
 SOURCE_NAMES = {
     "europepmc": "Europe PMC",

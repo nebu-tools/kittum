@@ -1,7 +1,7 @@
 """A parser that needs no PDF, for tests in modules that consume layers."""
 
-from kittum.documents.layout import PageInput, PBlock, PWord, assemble
-from kittum.documents.model import ParserRecipe, RawLayer
+from janus_pdf.document import ParserRecipe, RawLayer
+from janus_pdf.document.layout import PageInput, PBlock, PWord, assemble
 
 _CHAR = 5.0  # points per character
 _LEADING = 12.0

@@ -121,14 +121,17 @@ def test_pymupdf_and_pdfium_agree_on_every_page(pg, pymupdf_parser, pdfium_parse
         assert page.box_iou > 0.9, page
 
 
-def test_turned_pages_read_in_order_with_boxes_in_the_unrotated_frame(
+def test_turned_pages_read_in_order_with_boxes_on_the_page_as_displayed(
     pg, pymupdf_parser, pdfium_parser
 ):
     plain = _layers(pg, pymupdf_parser)[0]
     (span,) = find_quote("61.4 (11.7)", plain.text)
-    (expected,) = make_anchor(plain, span).boxes
+    (upright,) = make_anchor(plain, span).boxes
+    # /Rotate 90 turns the page clockwise for display: a point (x, y) on the upright page shows
+    # at (height - y, x) on the landscape page.
+    h = plain.pages[6].height
+    expected = (h - upright.y1, upright.x0, h - upright.y0, upright.x1)
 
-    # An upright page the viewer turns with /Rotate 90: boxes stay where they were drawn.
     doc = pymupdf.open(LESOTHO)
     doc[6].set_rotation(90)
     flagged = doc.tobytes()
@@ -136,15 +139,14 @@ def test_turned_pages_read_in_order_with_boxes_in_the_unrotated_frame(
         page = layer.pages[6]
         assert (page.rotation, page.width, page.height) == (
             90,
-            plain.pages[6].width,
             plain.pages[6].height,
+            plain.pages[6].width,
         )
         (span,) = find_quote("61.4 (11.7)", layer.text)
         (box,) = make_anchor(layer, span).boxes
-        for got, want in zip(
-            box.model_dump().values(), expected.model_dump().values(), strict=True
-        ):
-            assert abs(got - want) < 1.5, layer.recipe.engine
+        got = (box.x0, box.y0, box.x1, box.y1)
+        for g, want in zip(got, expected, strict=True):
+            assert abs(g - want) < 1.5, layer.recipe.engine
 
     # A landscape page with the article drawn sideways and no /Rotate: the reader turns their
     # head, and so does the reading order. Columns and table rows still read in order.

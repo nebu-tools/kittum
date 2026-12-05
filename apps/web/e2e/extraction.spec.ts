@@ -293,6 +293,7 @@ test("a reviewer accepts and corrects values Janus read from a trial the screene
   await test.step("a reviewer accepts the Janus value once its source was on screen", async () => {
     await page.goto(`/p/${projectId}/extraction?as=${sam}`);
     await expect(page.getByTestId("identity")).toContainText("Sam Okafor");
+    await expect(page.getByTestId("extraction-run")).toBeVisible();
     await page.keyboard.press("Enter"); // the one run
     await expect(page.getByTestId("accepted-count")).toHaveText("0 of 10 accepted");
     expect(at("participants", "intervention", "n_analysed")).toBe(0);

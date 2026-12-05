@@ -19,13 +19,11 @@ dependencies = [
     "stamina>=26.1.0",
     "httpx2[http2]>=2.16.0",
     "pymupdf>=2.0",
-    "pypdfium2>=5.14.0",
     "pyyaml>=6.0.3",
     "rispy>=0.10.0",
     "rapidfuzz>=3.14.6",
     "pydantic-ai-slim[openai]>=2.63.0",
-    "janus-server",
-    "pdf-inspector>=1.25.2",
+    "janus-pdf[triage]",
     "openpyxl>=3.1.5",
 ]
 
@@ -34,7 +32,7 @@ kittum = "kittum.cli:main"
 
 [project.optional-dependencies]
 docling = [
-    "docling>=2.143.1",
+    "janus-pdf[docling]",
 ]
 
 [dependency-groups]
@@ -106,4 +104,4 @@ markers = [
 ]
 
 [tool.uv.sources]
-janus-server = { git = "https://github.com/nebu-tools/janus", subdirectory = "apps/server", rev = "3cc4b0a2fa6757f6a1d9a7c0b20c9f01e0966a1e" }
+janus-pdf = { git = "https://github.com/nebu-tools/janus", subdirectory = "packages/janus", rev = "bf3ff99850eecee56e03dd0d2986019407fc8f12" }

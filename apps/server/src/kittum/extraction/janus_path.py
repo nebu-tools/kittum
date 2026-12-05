@@ -1,42 +1,17 @@
-"""The deterministic path: a layer as Janus evidence, a Janus specification per schema, and
-Janus's results mapped back to proposals anchored on the layer.
+"""The deterministic path: Kittum's extraction schema run on `janus-pdf`.
 
-Janus reads the same PyMuPDF text layer Kittum does, but through Kittum's layer rather than its
-own reader, so its locations map back to layer cells and lines one to one. The conversion:
-
-- one `TextElement` per layer line, so Janus's text-label rows are layer line ordinals;
-- one `TableStructure` per layer table, with the layer's header rows folded into one row whose
-  cells carry the full header path ("Primary analysis set Control"), so `column_labels` can
-  tell spanned groups apart;
-- each body row's `section` is the run of group rows (a label and no values) above it.
-
-Janus locates a cell and reports a not-reported mark ("NR", "n/a") as missing. Kittum strips a
-short inline label ("RR:1.124 (0.978, 1.290)", "aOR = 1.2") and parses the cell with Janus's
-typed parser, which reads typographic minus signs and a count printed without its percentage,
-and anchors the value on the cell's span in the layer with `make_anchor`.
+`janus-pdf` does the PDF reading, text-label locating (`janus_pdf.extract`), typed value parsing
+(`janus_pdf.values.parse`), and anchoring (`make_anchor`). This module bridges Kittum's
+`ExtractionSchema` locator hints (`rows`, `sections`, `columns`, `cell`) and `Kind` catalogue to
+`janus-pdf` and turns each outcome into a Kittum `Proposal`.
 """
 
-from dataclasses import dataclass
-from datetime import UTC, datetime
+import re
 from importlib.metadata import version
 from typing import TYPE_CHECKING, Any
 
-from janus.comparison.content import (
-    BoundingBox,
-    PageContent,
-    TableCell,
-    TableStructure,
-    TextElement,
-)
-from janus.comparison.models import CompoundShape, DocumentEvidence, ValueType
-from janus.extraction import (
-    DEFAULT_NOT_REPORTED,
-    ExtractionSpecification,
-    Scalar,
-    extract_evidence,
-    parse_value,
-    pointer,
-)
+import janus_pdf
+from janus_pdf.values import ABSENT, ParseError, ValueType, clean, parse
 
 from kittum.core import Span
 from kittum.documents import make_anchor
@@ -51,214 +26,210 @@ from kittum.extraction.numbers import (
 )
 
 if TYPE_CHECKING:
-    from janus.comparison.models import EvidenceLocation
-    from janus.extraction.models import FieldResult
+    from janus_pdf.document import TableCell as LayerCell
 
-    from kittum.documents import Anchor, Box, Layer
-    from kittum.documents import TableCell as LayerCell
-    from kittum.extraction.schema import Kind, SchemaField
+    from kittum.documents import Anchor, Layer
+    from kittum.extraction.schema import CellShape, Kind, SchemaField
 
-JANUS_VERSION = version("janus-server")
-READER_NAME = "kittum.layer"
-# A fixed evidence time, so the same layer gives byte-identical evidence.
-_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+JANUS_VERSION = version("janus-pdf")
 
-_TYPES: dict[Kind, ValueType] = {
-    "count": ValueType.INTEGER,
-    "decimal": ValueType.DECIMAL,
-    "percentage": ValueType.PERCENTAGE,
-    "ratio": ValueType.DECIMAL,
-    "p_value": ValueType.DECIMAL,
-    "text": ValueType.TEXT,
+_CELL_TYPES: dict[CellShape, ValueType] = {
+    "count_percentage.count": ValueType("count_percent", pick="count"),
+    "count_percentage.percentage": ValueType("count_percent", pick="percent"),
+    "estimate_interval.estimate": ValueType("estimate_interval", pick="estimate"),
+    "estimate_interval.lower": ValueType("estimate_interval", pick="lower"),
+    "estimate_interval.upper": ValueType("estimate_interval", pick="upper"),
+    "mean_standard_deviation.mean": ValueType("mean_sd", pick="mean"),
+    "mean_standard_deviation.standard_deviation": ValueType("mean_sd", pick="sd"),
 }
 
+_KIND_TYPES: dict[Kind, ValueType] = {
+    "count": ValueType("integer"),
+    "decimal": ValueType("decimal"),
+    "percentage": ValueType("percent"),
+    "ratio": ValueType("decimal"),
+    "p_value": ValueType("p_value"),
+    "text": ValueType("text"),
+}
 
-@dataclass(frozen=True)
-class JanusEvidence:
-    """A layer as Janus evidence, with the way back from Janus coordinates to the layer."""
-
-    evidence: DocumentEvidence
-    cells: dict[tuple[int, int, int, int], LayerCell]  # (page, table index, row, col) -> cell
-    lines: dict[tuple[int, int], tuple[int, int]]  # (page, line ordinal) -> layer span
-
-
-def _bbox(box: Box) -> BoundingBox:
-    return BoundingBox(
-        x=max(box.x0, 0.0),
-        y=max(box.y0, 0.0),
-        width=max(box.x1 - box.x0, 0.0),
-        height=max(box.y1 - box.y0, 0.0),
-        page=box.page - 1,
+_NOT_REPORTED: frozenset[str] = frozenset(
+    m.casefold()
+    for m in (
+        *ABSENT,
+        "NE",
+        "N/E",
+        "ND",
+        "N/D",
+        "not estimable",
+        "not reached",
+        "not applicable",
+        "not available",
+        "not determinable",
+        "--",
+        "---",
     )
+)
 
 
-def _tables(
-    layer: Layer, page: int
-) -> tuple[list[TableStructure], dict[tuple[int, int, int], LayerCell]]:
-    out: list[TableStructure] = []
-    back: dict[tuple[int, int, int], LayerCell] = {}
-    for table in (t for t in layer.tables if t.page == page):
-        cells = [c for c in layer.cells if c.table_id == table.id]
-        rows = sorted({c.row for c in cells})
-        by_row = {r: [c for c in cells if c.row == r] for r in rows}
-        header_rows = []
-        for r in rows:
-            if not all(c.header for c in by_row[r]):
-                break
-            header_rows.append(r)
-        body = [r for r in rows if r not in header_rows]
-        text = {id(c): layer.text[c.start : c.end] for c in cells}
-
-        def flat(value: str) -> str:
-            return " ".join(value.split())
-
-        columns = sorted({c.col for c in cells})
-        header: list[TableCell] = []
-        for col in columns:
-            first = next((c for r in body for c in by_row[r] if c.col == col), None)
-            path = list(first.header_path) if first is not None else []
-            if not path:
-                path = [flat(text[id(c)]) for r in header_rows for c in by_row[r] if c.col == col]
-            words = " ".join(p for p in path if p)
-            header.append(TableCell(text=words, row=0, column=col))
-        out_cells = list(header)
-        section: list[str] = []
-        in_group = False
-        for index, r in enumerate(body, start=1):
-            row = by_row[r]
-            label = next((flat(text[id(c)]) for c in row if c.col == 0), "")
-            values = [c for c in row if c.col != 0 and text[id(c)].strip()]
-            if label and not values:
-                # A group row; consecutive ones nest ("Pain severity" over "2 h").
-                section = [*section, label] if in_group else [label]
-                in_group = True
-            else:
-                in_group = False
-            for c in row:
-                out_cells.append(
-                    TableCell(
-                        text=text[id(c)].strip(),
-                        row=index,
-                        column=c.col,
-                        bbox=_bbox(c.box),
-                        section=" / ".join(section) if section and not in_group else None,
-                    )
-                )
-                back[(len(out), index, c.col)] = c
-        out.append(
-            TableStructure(
-                rows=len(body) + 1,
-                columns=len(columns),
-                cells=out_cells,
-                bbox=_bbox(table.box),
-                header_row=True,
-                bordered=None,
-            )
-        )
-    return out, back
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", clean(text)).casefold().rstrip(":").strip()
 
 
-def to_evidence(layer: Layer, document_hash: str) -> JanusEvidence:
-    """Janus's `DocumentEvidence` contract for a layer."""
-    cells: dict[tuple[int, int, int, int], LayerCell] = {}
-    lines: dict[tuple[int, int], tuple[int, int]] = {}
-    pages: list[PageContent] = []
-    for page in layer.pages:
-        number = page.number - 1
-        elements: list[TextElement] = []
-        for line in layer.lines:
-            if line.box.page != page.number:
-                continue
-            text = layer.text[line.start : line.end].strip()
-            if not text:
-                continue
-            lines[(number, len(elements))] = (line.start, line.end)
-            elements.append(
-                TextElement(text=text, confidence=1, element_type="line", bbox=_bbox(line.box))
-            )
-        tables, back = _tables(layer, page.number)
-        cells.update({(number, *k): v for k, v in back.items()})
-        pages.append(
-            PageContent(
-                page_number=number,
-                width=page.width,
-                height=page.height,
-                text_elements=elements,
-                full_text=layer.text[page.start : page.end],
-                tables=tables,
-            )
-        )
-    evidence = DocumentEvidence(
-        document_id=str(layer.document_id),
-        document_hash=document_hash,
-        reader_name=READER_NAME,
-        reader_configuration={"layer_id": str(layer.id), "layer_output_hash": layer.output_hash},
-        pages=pages,
-        created_at=_EPOCH,
-    )
-    return JanusEvidence(evidence=evidence, cells=cells, lines=lines)
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", _norm(text)))
 
 
-def field_path(field: SchemaField) -> str:
-    k = field.key
-    path = ""
-    for part in (k.endpoint, k.timepoint, k.arm, k.quantity):
-        path = pointer(path, part)
-    return path
-
-
-def specification(name: str, fields: tuple[SchemaField, ...]) -> ExtractionSpecification:
-    """One Janus specification for every field that has a locator, nested by key.
-
-    Each field is a text scalar: Janus locates the cell, and `_parse` reads the value from it.
-    Janus gives text no not-reported marks by default, so each field declares them.
-    """
-    root: dict[str, Any] = {}
-    for f in fields:
-        if f.locate is None:
+def _match_column(cols: dict[int, tuple[str, ...]], targets: tuple[str, ...]) -> list[int]:
+    """The grid column indices matching `targets` (joined header path, single header, or subset)."""
+    norm_targets = [_norm(t) for t in targets]
+    # 1. Exact match on full header path ("Primary analysis set Control")
+    exact_full = [
+        col for col, path in cols.items() if _norm(" ".join(p for p in path if p)) in norm_targets
+    ]
+    if exact_full:
+        return exact_full
+    # 2. Exact match on any individual header level ("Vitamin C group", "P value")
+    exact_part = [
+        col for col, path in cols.items() if any(_norm(p) in norm_targets for p in path if p)
+    ]
+    if exact_part:
+        return exact_part
+    # 3. Token-level fallback for minor wording differences ("Vitamin C group" vs "Vitamin C")
+    best_score = 0
+    best: list[int] = []
+    for target in targets:
+        tw = _words(target)
+        if not tw:
             continue
-        k = f.key
-        node = root
-        for part in (k.endpoint, k.timepoint, k.arm):
-            node = node.setdefault(part, {"type": "object", "fields": {}})["fields"]
-        locate: dict[str, Any] = {"strategy": f.locate.strategy, "labels": list(f.locate.rows)}
-        if f.locate.sections:
-            locate["section_labels"] = list(f.locate.sections)
-        if f.locate.columns and f.locate.strategy == "table_label":
-            locate["column_labels"] = list(f.locate.columns)
-        node[k.quantity] = {
-            "type": "text",
-            "locate": locate,
-            "not_reported": list(DEFAULT_NOT_REPORTED),
-        }
-    return ExtractionSpecification.model_validate({"name": name, "fields": root})
+        for col, path in cols.items():
+            for part in (p for p in path if p):
+                pw = _words(part)
+                if not pw:
+                    continue
+                if pw <= tw or tw <= pw:
+                    score = len(pw & tw)
+                    if score > best_score:
+                        best_score = score
+                        best = [col]
+                    elif score == best_score and col not in best:
+                        best.append(col)
+    return best
 
 
-def _parse(raw: str, field: SchemaField) -> tuple[str | None, str | None]:
-    """The value in a cell, as an exact string, or the reason it cannot be read.
+def _locate_table_cells(
+    layer: Layer,
+    rows: tuple[str, ...],
+    sections: tuple[str, ...],
+    columns: tuple[str, ...],
+) -> list[LayerCell]:
+    """Find every table cell in `layer` matching the row, optional section, and column labels."""
+    want_rows = {_norm(r) for r in rows}
+    want_sections = {_norm(s) for s in sections}
+    matches: list[LayerCell] = []
+    for table in layer.tables:
+        t_cells = [c for c in layer.cells if c.table_id == table.id]
+        row_nums = sorted({c.row for c in t_cells})
+        by_row = {r: [c for c in t_cells if c.row == r] for r in row_nums}
+        body_rows = [
+            r for r in row_nums if not all(c.role in ("title", "header") for c in by_row[r])
+        ]
+        if not body_rows:
+            continue
+        # Collect column header paths from the table's body cells.
+        col_headers: dict[int, tuple[str, ...]] = {}
+        for r in body_rows:
+            for c in by_row[r]:
+                if c.col > 0 and c.col not in col_headers:
+                    col_headers[c.col] = c.header_path
+        target_cols = _match_column(col_headers, columns) if columns else []
+        if columns and not target_cols:
+            continue
 
-    Kittum strips any short label ("aOR:", "Mean ="), wider than the estimator labels Janus
-    removes, and reads a p-value printed with its comparator, which Janus's decimal type rejects.
-    """
-    shape = component = None
-    if field.locate is not None and field.locate.cell is not None:
-        name, component = field.locate.cell.split(".")
-        shape = CompoundShape(name)
+        section_stack: list[str] = []
+        in_group = False
+        for r in body_rows:
+            rcells = by_row[r]
+            label_cell = next((c for c in rcells if c.col == 0), None)
+            label_text = _norm(layer.text[label_cell.start : label_cell.end]) if label_cell else ""
+            has_values = any(c.col != 0 and layer.text[c.start : c.end].strip() for c in rcells)
+            if label_text and not has_values:
+                section_stack = [*section_stack, label_text] if in_group else [label_text]
+                in_group = True
+                continue
+            in_group = False
+            if label_text not in want_rows:
+                continue
+            if want_sections and not (set(section_stack) & want_sections):
+                continue
+            if columns:
+                candidates = [c for c in rcells if c.col in target_cols and c.end > c.start]
+            else:
+                candidates = [
+                    c
+                    for c in sorted(rcells, key=lambda c: c.col)
+                    if c.col > 0 and c.end > c.start and layer.text[c.start : c.end].strip()
+                ]
+            matches.extend(candidates)
+    return matches
+
+
+def _section_at(layer: Layer, offset: int, want_sections: set[str]) -> str | None:
+    """The normalised section heading active at `offset`, or None if none precedes it."""
+    current: str | None = None
+    prev_end = 0
+    for line in layer.lines:
+        if line.start >= offset:
+            break
+        raw = layer.text[line.start : line.end].strip()
+        if not raw:
+            prev_end = line.end
+            continue
+        norm = _norm(raw)
+        gap = layer.text[prev_end : line.start]
+        after_blank = "\n\n" in gap
+        is_heading_shape = (
+            len(raw) <= 80
+            and ":" not in raw
+            and "=" not in raw
+            and not raw.endswith(".")
+            and (after_blank or (raw.isupper() and any(ch.isalpha() for ch in raw)))
+        )
+        if norm in want_sections or is_heading_shape:
+            current = norm
+        prev_end = line.end
+    return current
+
+
+def _parse(raw: str, field: SchemaField) -> tuple[str | None, str | None, bool]:
+    """Return `(value, error, absent)` for `raw` under `field`'s kind and cell shape."""
+    if clean(raw).casefold() in _NOT_REPORTED:
+        return None, None, True
     labelled, _label = strip_label(normalize(raw))
-    if field.kind == "p_value":
-        # "<0.001" is an interval statement; keep it as printed.
-        stripped = labelled.replace(" ", "")
-        if stripped[:1] in "<>\u2264\u2265" and shape is None:
-            problem = well_formed(stripped, "p_value")
-            return (None, problem) if problem else (stripped, None)
-    rule = Scalar(type=_TYPES[field.kind], source_shape=shape, component=component)
+    if clean(labelled).casefold() in _NOT_REPORTED:
+        return None, None, True
+    cell_shape = field.locate.cell if field.locate is not None else None
+    vt = _CELL_TYPES[cell_shape] if cell_shape is not None else _KIND_TYPES[field.kind]
     try:
-        value = parse_value(labelled, rule)
-    except ValueError as e:
-        return None, f"cannot read {raw!r}: {e}"
-    value = str(value)
+        parsed = parse(labelled, vt)
+    except ParseError as e:
+        if cell_shape == "count_percentage.count" and field.kind == "count":
+            # A bare count ("0") printed without its percentage is still a valid count.
+            try:
+                parsed = parse(labelled, ValueType("integer"))
+            except ParseError:
+                return None, f"cannot read {raw!r}: {e}", False
+        else:
+            return None, f"cannot read {raw!r}: {e}", False
+    if parsed.absent:
+        return None, None, True
+    if field.kind == "p_value" and isinstance(parsed.value, dict):
+        comp = parsed.value["comparator"]
+        val = parsed.value["value"]
+        value = val if comp == "=" else f"{comp}{val}"
+    else:
+        value = str(parsed.value)
     problem = well_formed(value, field.kind)
-    return (None, problem) if problem else (value, None)
+    return (None, problem, False) if problem else (value, None, False)
 
 
 def _narrow(layer: Layer, start: int, end: int, value: str) -> Span:
@@ -270,28 +241,25 @@ def _narrow(layer: Layer, start: int, end: int, value: str) -> Span:
     return Span(start, end)
 
 
-def _span(
-    janus: JanusEvidence, field: SchemaField, source: EvidenceLocation
-) -> tuple[int, int] | None:
-    if field.locate is not None and field.locate.strategy == "text_label":
-        # The row is the line that prints the value, also when it sits beside its label.
-        return janus.lines.get((source.page, source.row))
-    cell = janus.cells.get((source.page, source.table_index, source.row, source.column))
-    return (cell.start, cell.end) if cell is not None and cell.end > cell.start else None
-
-
 def run(
     layer: Layer, document_hash: str, fields: tuple[SchemaField, ...], name: str
 ) -> tuple[list[Proposal], dict[str, Anchor]]:
     """Janus proposals for every field, and the anchors they reference (not yet saved)."""
-    janus = to_evidence(layer, document_hash)
-    spec = specification(name, fields)
-    results: dict[str, FieldResult] = {}
-    if any(f.locate is not None for f in fields):
-        for r in extract_evidence(janus.evidence, spec).fields:
-            results[r.path] = r
+    del document_hash  # the layer carries its own document_hash
+    jlayer = layer.to_janus()
     proposals: list[Proposal] = []
     anchors: dict[str, Anchor] = {}
+
+    # Run all text_label fields in one `janus_pdf.extract` call.
+    text_results: dict[str, Any] = {}
+    text_spec_fields: dict[str, Any] = {}
+    for idx, f in enumerate(fields):
+        if f.locate is not None and f.locate.strategy == "text_label":
+            text_spec_fields[f"f{idx}"] = {"label": list(f.locate.rows), "type": "text"}
+    if text_spec_fields:
+        spec = janus_pdf.load_spec({"name": name, "fields": text_spec_fields})
+        ext = janus_pdf.extract(jlayer, spec)
+        text_results = {r.path: r for r in ext.fields}
 
     def proposal(field: SchemaField, status, value=None, anchor=None, message=None, quote=None):
         return Proposal(
@@ -305,38 +273,97 @@ def run(
             quote=quote,
         )
 
-    for f in fields:
+    for idx, f in enumerate(fields):
         if f.locate is None:
             proposals.append(proposal(f, "missing", message="the schema gives Janus no locator"))
             continue
-        result = results.get(field_path(f))
-        if result is None:
-            proposals.append(proposal(f, "error", message="Janus returned no result"))
-            continue
-        if result.status != "extracted" or result.source is None:
-            if result.status == "missing" and result.source is not None:
-                # A not-reported mark: missing, with the cell it was read from.
-                raw = result.source.raw_text
+
+        span: tuple[int, int] | None = None
+        raw: str | None = None
+
+        if f.locate.strategy == "text_label":
+            result = text_results.get(f"f{idx}")
+            if result is None:
+                proposals.append(proposal(f, "error", message="Janus returned no result"))
+                continue
+            if f.locate.sections and result.status in ("extracted", "ambiguous"):
+                want_sections = {_norm(s) for s in f.locate.sections}
+                pool = (
+                    list(result.candidates)
+                    if result.candidates
+                    else [type("_C", (), {"anchors": result.anchors, "printed": result.printed})()]
+                    if result.anchors
+                    else []
+                )
+                in_section = [
+                    c
+                    for c in pool
+                    if c.anchors
+                    and _section_at(layer, c.anchors[0].start, want_sections) in want_sections
+                ]
+                if not in_section:
+                    proposals.append(
+                        proposal(
+                            f,
+                            "missing",
+                            message=f"no match under section {f.locate.sections[0]!r}",
+                        )
+                    )
+                    continue
+                if len(in_section) > 1:
+                    proposals.append(
+                        proposal(
+                            f,
+                            "ambiguous",
+                            message=f"{len(in_section)} matches under section {f.locate.sections[0]!r}",
+                        )
+                    )
+                    continue
+                first = in_section[0].anchors[0]
+                span = (first.start, first.end)
+                raw = in_section[0].printed or layer.text[first.start : first.end]
+            elif result.status != "extracted" or not result.anchors:
+                status = (
+                    result.status
+                    if result.status in ("missing", "ambiguous", "invalid")
+                    else "error"
+                )
+                proposals.append(proposal(f, status, message=result.message or None))
+                continue
+            else:
+                first = result.anchors[0]
+                span = (first.start, first.end)
+                raw = result.printed or layer.text[first.start : first.end]
+        else:
+            cells = _locate_table_cells(layer, f.locate.rows, f.locate.sections, f.locate.columns)
+            if not cells:
                 proposals.append(
-                    proposal(f, "missing", message=f"the cell prints {raw!r}", quote=raw)
+                    proposal(f, "missing", message=f"no table cell matched {f.locate.rows[0]!r}")
                 )
                 continue
-            proposals.append(proposal(f, result.status, message=result.message or None))
+            if len(cells) > 1:
+                proposals.append(
+                    proposal(
+                        f,
+                        "ambiguous",
+                        message=f"{len(cells)} cells match {f.locate.rows[0]!r}",
+                    )
+                )
+                continue
+            cell = cells[0]
+            span = (cell.start, cell.end)
+            raw = layer.text[cell.start : cell.end].strip()
+
+        assert span is not None and raw is not None
+        value, problem, absent = _parse(raw, f)
+        if absent:
+            proposals.append(proposal(f, "missing", message=f"the cell prints {raw!r}", quote=raw))
             continue
-        span = _span(janus, f, result.source)
-        raw = result.source.raw_text
-        if span is None:
-            proposals.append(
-                proposal(f, "error", message="Janus located a cell the layer cannot anchor")
-            )
-            continue
-        value, problem = _parse(raw, f)
         if value is None:
             proposals.append(proposal(f, "invalid", message=problem, quote=raw))
             continue
         target = _narrow(layer, *span, value) if f.kind != "text" else Span(*span)
         if printed_in(value, f.kind, layer.text[target.start : target.end]) is None:
-            # An anchor must print its value; never widen to a span that does not.
             proposals.append(
                 proposal(f, "error", message="the located text does not print the value", quote=raw)
             )

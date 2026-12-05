@@ -4,9 +4,9 @@ An `ExtractionSchema` (`load_schema`) lists arms, comparisons, and endpoints wit
 and quantities; `schema.fields(study_id, report_id)` expands it to one `SchemaField` per semantic
 key, each with a verification policy. `extract` then runs:
 
-- **the Janus path**: the layer as Janus `DocumentEvidence`, one Janus specification for the
-  schema, `janus.extraction` locators, typed decimal parsing, and Janus field statuses, each
-  extracted value anchored on its layer cell or line with `documents.make_anchor`;
+- **the Janus path**: `janus-pdf` (`janus_pdf.extract`, `janus_pdf.values.parse`, and
+  `documents.make_anchor`) over the layer, with typed decimal parsing and Janus field statuses,
+  each extracted value anchored on its layer cell or line;
 - **the LLM path**: a bounded PydanticAI agent on any `LlmBackend` with read-only tools (search,
   read a page, open a table), a call and a time budget, and a verifier that anchors each quote
   with `documents.quote_spans` and checks the value is printed in it;

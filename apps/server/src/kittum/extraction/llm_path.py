@@ -37,13 +37,15 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import UsageLimits
 
-from kittum.core import KittumError, Record, Span
+from kittum.core import KittumError, Record
 from kittum.documents import make_anchor, quote_spans
 from kittum.extraction.model import Proposal
 from kittum.extraction.numbers import printed_in, well_formed
 from kittum.models import CompletionRequest, Message, cut_off
 
 if TYPE_CHECKING:
+    from janus_pdf.document import Span
+
     from kittum.core import Clock
     from kittum.documents import Anchor, Layer
     from kittum.extraction.schema import SchemaField
