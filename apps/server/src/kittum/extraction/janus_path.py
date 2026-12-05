@@ -11,7 +11,7 @@ from importlib.metadata import version
 from typing import TYPE_CHECKING, Any
 
 import janus_pdf
-from janus_pdf.values import ParseError, ValueType, clean, parse
+from janus_pdf.values import ABSENT, ParseError, ValueType, clean, parse
 
 from kittum.core import Span
 from kittum.documents import make_anchor
@@ -51,6 +51,24 @@ _KIND_TYPES: dict[Kind, ValueType] = {
     "p_value": ValueType("p_value"),
     "text": ValueType("text"),
 }
+
+_NOT_REPORTED: frozenset[str] = frozenset(
+    m.casefold()
+    for m in (
+        *ABSENT,
+        "NE",
+        "N/E",
+        "ND",
+        "N/D",
+        "not estimable",
+        "not reached",
+        "not applicable",
+        "not available",
+        "not determinable",
+        "--",
+        "---",
+    )
+)
 
 
 def _norm(text: str) -> str:
@@ -147,15 +165,48 @@ def _locate_table_cells(
                 candidates = [c for c in rcells if c.col in target_cols and c.end > c.start]
             else:
                 candidates = [
-                    c for c in sorted(rcells, key=lambda c: c.col) if c.col > 0 and c.end > c.start
-                ][:1]
+                    c
+                    for c in sorted(rcells, key=lambda c: c.col)
+                    if c.col > 0 and c.end > c.start and layer.text[c.start : c.end].strip()
+                ]
             matches.extend(candidates)
     return matches
 
 
+def _section_at(layer: Layer, offset: int, want_sections: set[str]) -> str | None:
+    """The normalised section heading active at `offset`, or None if none precedes it."""
+    current: str | None = None
+    prev_end = 0
+    for line in layer.lines:
+        if line.start >= offset:
+            break
+        raw = layer.text[line.start : line.end].strip()
+        if not raw:
+            prev_end = line.end
+            continue
+        norm = _norm(raw)
+        gap = layer.text[prev_end : line.start]
+        after_blank = "\n\n" in gap
+        is_heading_shape = (
+            len(raw) <= 80
+            and ":" not in raw
+            and "=" not in raw
+            and not raw.endswith(".")
+            and (after_blank or (raw.isupper() and any(ch.isalpha() for ch in raw)))
+        )
+        if norm in want_sections or is_heading_shape:
+            current = norm
+        prev_end = line.end
+    return current
+
+
 def _parse(raw: str, field: SchemaField) -> tuple[str | None, str | None, bool]:
     """Return `(value, error, absent)` for `raw` under `field`'s kind and cell shape."""
+    if clean(raw).casefold() in _NOT_REPORTED:
+        return None, None, True
     labelled, _label = strip_label(normalize(raw))
+    if clean(labelled).casefold() in _NOT_REPORTED:
+        return None, None, True
     cell_shape = field.locate.cell if field.locate is not None else None
     vt = _CELL_TYPES[cell_shape] if cell_shape is not None else _KIND_TYPES[field.kind]
     try:
@@ -235,7 +286,43 @@ def run(
             if result is None:
                 proposals.append(proposal(f, "error", message="Janus returned no result"))
                 continue
-            if result.status != "extracted" or not result.anchors:
+            if f.locate.sections and result.status in ("extracted", "ambiguous"):
+                want_sections = {_norm(s) for s in f.locate.sections}
+                pool = (
+                    list(result.candidates)
+                    if result.candidates
+                    else [type("_C", (), {"anchors": result.anchors, "printed": result.printed})()]
+                    if result.anchors
+                    else []
+                )
+                in_section = [
+                    c
+                    for c in pool
+                    if c.anchors
+                    and _section_at(layer, c.anchors[0].start, want_sections) in want_sections
+                ]
+                if not in_section:
+                    proposals.append(
+                        proposal(
+                            f,
+                            "missing",
+                            message=f"no match under section {f.locate.sections[0]!r}",
+                        )
+                    )
+                    continue
+                if len(in_section) > 1:
+                    proposals.append(
+                        proposal(
+                            f,
+                            "ambiguous",
+                            message=f"{len(in_section)} matches under section {f.locate.sections[0]!r}",
+                        )
+                    )
+                    continue
+                first = in_section[0].anchors[0]
+                span = (first.start, first.end)
+                raw = in_section[0].printed or layer.text[first.start : first.end]
+            elif result.status != "extracted" or not result.anchors:
                 status = (
                     result.status
                     if result.status in ("missing", "ambiguous", "invalid")
@@ -243,9 +330,10 @@ def run(
                 )
                 proposals.append(proposal(f, status, message=result.message or None))
                 continue
-            first = result.anchors[0]
-            span = (first.start, first.end)
-            raw = result.printed or layer.text[first.start : first.end]
+            else:
+                first = result.anchors[0]
+                span = (first.start, first.end)
+                raw = result.printed or layer.text[first.start : first.end]
         else:
             cells = _locate_table_cells(layer, f.locate.rows, f.locate.sections, f.locate.columns)
             if not cells:
