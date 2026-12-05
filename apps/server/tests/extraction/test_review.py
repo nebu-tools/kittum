@@ -352,6 +352,8 @@ def test_only_agreeing_validated_standard_fields_are_accepted_as_a_group(env):
             "study_id": str(STUDY),
             "study_label": "vitamin_c",
             "title": "The vitamin_c trial",
+            "authors": [],
+            "year": None,
             "citation": "",
             "licence": "CC BY 4.0",
         }

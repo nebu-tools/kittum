@@ -3,7 +3,7 @@
 // gaps to look into; the new ones are what needs screening. The pool is never a search result.
 // The screen's summary strip carries the counts; this panel lists the papers.
 import { useRouteContext } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import type { PoolComparison, PoolEntry } from "../../data/schema.ts";
 import { run, WorkbenchError } from "../../data/workbench.ts";
@@ -12,7 +12,7 @@ import { studyLabel } from "../../lib/labels.ts";
 import { Button } from "../../ui/Button.tsx";
 import { failure, Field, FileInput, FormDialog, Select } from "../../ui/Form.tsx";
 import { Panel } from "../../ui/Panel.tsx";
-import { Mark, VERDICTS } from "../../ui/Status.tsx";
+import { Mark, NOT_DONE, VERDICTS } from "../../ui/Status.tsx";
 import { useProject } from "../project.tsx";
 import { FILE_TYPES, FORMATS, fileBytes, formatOf } from "./SearchForms.tsx";
 
@@ -80,13 +80,10 @@ export function KnownPools({
   topics,
   pools,
   onChanged,
-  showMissed,
 }: {
   topics: ReadonlyArray<Topic>;
   pools: ReadonlyMap<string, PoolState>;
   onChanged: () => void;
-  /** Goes up each time the summary asks to see the missed papers. */
-  showMissed: number;
 }) {
   if (!topics.length) return null;
   return (
@@ -101,17 +98,13 @@ export function KnownPools({
         </span>
       }
     >
-      {topics.map((topic, i) => (
+      {topics.map((topic) => (
         <TopicPool
           key={topic.id}
           topic={topic}
           many={topics.length > 1}
           state={pools.get(topic.id)}
           onChanged={onChanged}
-          // The summary's "Show them" opens the first topic with missed papers.
-          showMissed={
-            topics.findIndex((t) => pools.get(t.id)?.pool?.not_found.length) === i ? showMissed : 0
-          }
         />
       ))}
     </Panel>
@@ -125,13 +118,11 @@ function TopicPool({
   many,
   state,
   onChanged,
-  showMissed,
 }: {
   topic: Topic;
   many: boolean;
   state: PoolState | undefined;
   onChanged: () => void;
-  showMissed: number;
 }) {
   const { workbench } = useRouteContext({ from: "/p/$projectId" });
   const { project, me } = useProject();
@@ -139,25 +130,12 @@ function TopicPool({
   const [error, setError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Tab | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
-  const missedList = useRef<HTMLOListElement>(null);
   const pool = state?.pool ?? null;
   const shownError = error ?? state?.error ?? null;
-  // The summary's "Show them" opens the missed papers until the lead picks a tab again.
-  const [answered, setAnswered] = useState(0);
-  const tab: Tab =
-    showMissed > answered ? "missed" : (chosen ?? (pool?.not_found.length ? "missed" : "found"));
+  const tab: Tab = chosen ?? (pool?.not_found.length ? "missed" : "found");
   const choose = (t: Tab) => {
     setChosen(t);
-    setAnswered(showMissed);
   };
-
-  useEffect(() => {
-    if (!showMissed) return;
-    requestAnimationFrame(() => {
-      missedList.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      missedList.current?.focus({ preventScroll: true });
-    });
-  }, [showMissed]);
 
   const withdraw = async (fileId: string) => {
     try {
@@ -218,19 +196,14 @@ function TopicPool({
                 }`}
               >
                 {label}
-                {/* One topic: the summary strip has the counts. Several: each topic its own. */}
-                {many ? (
-                  <span className="rounded-full bg-sheet-2 px-1.5 text-xs tabular-nums">
-                    {count}
-                  </span>
-                ) : null}
+                <span className="rounded-full bg-sheet-2 px-1.5 text-xs tabular-nums">{count}</span>
               </button>
             ))}
           </div>
           <div role="tabpanel" id={`${tabId(tab)}-panel`} aria-labelledby={tabId(tab)}>
             {tab === "missed" ? (
               pool.not_found.length ? (
-                <Missed entries={pool.not_found} listRef={missedList} />
+                <Missed entries={pool.not_found} />
               ) : (
                 <p className="mt-3 text-sm text-ink-2">The search found every known paper.</p>
               )
@@ -289,7 +262,7 @@ function TopicPool({
 
 const SHOWN = 5;
 const FOUND = { ...VERDICTS.met, label: "Found by the search" };
-const NOT_FOUND = { ...VERDICTS.not_met, label: "Not found by the search" };
+const NOT_FOUND = { ...NOT_DONE, label: "Not found by the search" };
 
 /** The journal; the year is in the study name. */
 const meta = (r: PoolEntry["record"]) => r.journal ?? "";
@@ -308,11 +281,11 @@ function Title({ record: r }: { record: PoolEntry["record"] }) {
 
 const LINK = "text-petrol underline-offset-2 hover:underline";
 
-/** Where to look a paper up: its DOI and PMID, and PubMed by its title, to see whether the
+/** Where to look a paper up: its DOI and PubMed links side by side, to see whether the
  * database has it and under which terms. */
 function Lookup({ record: r }: { record: PoolEntry["record"] }) {
   return (
-    <span className="inline-flex flex-wrap gap-x-3">
+    <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-0.5" data-testid="pool-links">
       {r.doi ? (
         <a className={LINK} href={`https://doi.org/${r.doi}`} target="_blank" rel="noreferrer">
           DOI {r.doi}
@@ -340,13 +313,7 @@ function Lookup({ record: r }: { record: PoolEntry["record"] }) {
   );
 }
 
-function Missed({
-  entries,
-  listRef,
-}: {
-  entries: ReadonlyArray<PoolEntry>;
-  listRef: React.Ref<HTMLOListElement>;
-}) {
+function Missed({ entries }: { entries: ReadonlyArray<PoolEntry> }) {
   const [all, setAll] = useState(false);
   // One abstract at a time, to read against the queries beside the panel.
   const [opened, setOpened] = useState<string | null>(null);
@@ -354,9 +321,8 @@ function Missed({
   return (
     <div className="mt-3">
       <ol
-        ref={listRef}
         tabIndex={-1}
-        className="mt-2 border-l-2 border-exclude text-sm outline-none focus-visible:ring-2 focus-visible:ring-exclude/40"
+        className="mt-2 border-l-2 border-rule-strong text-sm outline-none focus-visible:ring-2 focus-visible:ring-petrol/40"
         aria-label="Not found by the search"
       >
         {shown.map(({ id, record: r }) => (
@@ -366,8 +332,8 @@ function Missed({
             </span>
             <span className="min-w-0">
               <Title record={r} />
-              <span className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-ink-2">
-                {meta(r) ? <span>{meta(r)}</span> : null}
+              {meta(r) ? <span className="mt-0.5 block text-xs text-ink-2">{meta(r)}</span> : null}
+              <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink-2">
                 <Lookup record={r} />
                 {r.abstract ? (
                   <button

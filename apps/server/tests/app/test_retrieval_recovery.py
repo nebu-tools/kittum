@@ -243,6 +243,10 @@ def test_a_lead_retries_the_sources_that_were_down_without_a_new_run(
         "kind": "http_error",
         "status": 503,
         "message": "Search service is temporarily unavailable. Please retry later.",
+        "returned_title": None,
+        "returned_doi": None,
+        "returned_pmid": None,
+        "returned_pmcid": None,
     }
 
     # Retrieval runs while PubMed Central's bucket is unreachable too. Without Europe PMC there is

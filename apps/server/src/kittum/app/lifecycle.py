@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import yaml
 from pydantic import ValidationError
 
-from kittum.core import Id, KittumError, NotFoundError, Record, new_id, sha256_hex
+from kittum.core import Clock, Id, KittumError, NotFoundError, Record, new_id, sha256_hex
 from kittum.corpus import (
     CorpusRevision,
     KnownPoolFile,
@@ -77,6 +77,7 @@ if TYPE_CHECKING:
 PROJECT_CREATED = "project.created"
 MEMBER_ADDED = "project.member_added"
 FULL_TEXT_ATTACHED = "project.full_text_attached"
+RETRIEVAL_STATUS_UPDATED = "retrieval.status_updated"
 EXAMPLES = Path(__file__).parents[5] / "examples"
 """kittum/examples in a checkout: example protocols and sentinel files."""
 
@@ -130,6 +131,18 @@ class WrongDocumentNote(Record):
     recorded_at: datetime
 
 
+type RetrievalStatus = Literal["requested", "unavailable"]
+
+
+class RetrievalStatusNote(Record):
+    """A manual retrieval status set by the methods lead for a report without a PDF yet."""
+
+    status: RetrievalStatus
+    note: str | None = None
+    actor_id: Id
+    recorded_at: datetime
+
+
 class RetrievalItem(Record):
     """A report of the corpus and its full text, for the methods lead's upload queue. `outcomes`
     holds the report's current outcome per screened scope and stage (`include`, `exclude`,
@@ -140,13 +153,16 @@ class RetrievalItem(Record):
     report_id: Id
     study_id: Id
     title: str
+    authors: tuple[str, ...] = ()
     year: int | None
     journal: str | None
     doi: str | None
+    pmid: str | None = None
     registry_ids: tuple[str, ...]
     outcomes: dict[str, dict[str, str | None]]
     full_text: FullText | None
     wrong_document: WrongDocumentNote | None = None
+    retrieval_status: RetrievalStatusNote | None = None
 
 
 class StageProgress(Record):
@@ -755,28 +771,118 @@ def retrieval(tx: Tx, project_id: Id, screening: Screening) -> list[RetrievalIte
         ).fetchall()
     }
     wrong = wrong_documents(tx, project_id)
+    enriched_pmids = {
+        r["occurrence_id"]: r["pmid"]
+        for r in tx.execute(
+            "select occurrence_id, pmid from record_enrichment"
+            " where project_id = %s and pmid is not null",
+            (project_id,),
+        ).fetchall()
+    }
+    statuses = {
+        r["report_id"]: RetrievalStatusNote(
+            status=r["status"],
+            note=r["note"],
+            actor_id=r["actor_id"],
+            recorded_at=r["recorded_at"],
+        )
+        for r in tx.execute(
+            "select report_id, status, note, actor_id, recorded_at from retrieval_status"
+            " where project_id = %s",
+            (project_id,),
+        ).fetchall()
+    }
     out = []
     for report in reports(tx, project_id, revision.id):
         ref = str(report.report_id)
         best = max(report.records, key=lambda r: len(r.abstract or ""))
+        authors = next((r.authors for r in report.records if r.authors), ())
+        pmid = next(
+            (
+                v
+                for v in (
+                    *(r.pmid for r in report.records),
+                    *(enriched_pmids.get(r.occurrence_id) for r in report.records),
+                )
+                if v
+            ),
+            None,
+        )
         out.append(
             RetrievalItem(
                 item_ref=ref,
                 report_id=report.report_id,
                 study_id=report.study_id,
                 title=best.title,
+                authors=authors,
                 year=best.year,
                 journal=best.journal,
                 doi=next((r.doi for r in report.records if r.doi), None),
+                pmid=pmid,
                 registry_ids=tuple(
                     dict.fromkeys(i for r in report.records for i in r.registry_ids)
                 ),
                 outcomes=outcomes.get(ref, {}),
                 full_text=full_text(tx, project_id, ref) if ref in texts else None,
                 wrong_document=None if ref in texts else wrong.get(ref),
+                retrieval_status=None if ref in texts else statuses.get(report.report_id),
             )
         )
     return out
+
+
+def set_retrieval_status(
+    tx: Tx,
+    project_id: Id,
+    report_id: Id,
+    *,
+    status: RetrievalStatus | None,
+    note: str | None = None,
+    actor_id: Id,
+    ledger: Ledger,
+    clock: Clock,
+) -> RetrievalStatusNote | None:
+    """Set or clear a manual retrieval status (`requested`, `unavailable`) for a report."""
+    exists = tx.execute(
+        "select 1 from report where project_id = %s and id = %s", (project_id, report_id)
+    ).fetchone()
+    if exists is None:
+        raise NotFoundError(f"report {report_id}")
+    clean_note = (note or "").strip() or None
+    now = clock.now()
+    event = ledger.append(
+        tx,
+        _event(
+            project_id,
+            RETRIEVAL_STATUS_UPDATED,
+            actor_id,
+            {
+                "report_id": str(report_id),
+                "status": status,
+                **({"note": clean_note} if clean_note else {}),
+            },
+        ),
+    )
+    if status is None:
+        tx.execute(
+            "delete from retrieval_status where project_id = %s and report_id = %s",
+            (project_id, report_id),
+        )
+        return None
+    tx.execute(
+        "insert into retrieval_status (project_id, report_id, status, note, actor_id,"
+        " recorded_at, event_id) values (%s, %s, %s, %s, %s, %s, %s)"
+        " on conflict (project_id, report_id) do update set status = excluded.status,"
+        " note = excluded.note, actor_id = excluded.actor_id,"
+        " recorded_at = excluded.recorded_at, event_id = excluded.event_id",
+        (project_id, report_id, status, clean_note, actor_id, now, event.event_id),
+    )
+    return RetrievalStatusNote(
+        status=status,
+        note=clean_note,
+        actor_id=actor_id,
+        recorded_at=now,
+    )
 
 
 # Screening
@@ -1054,6 +1160,7 @@ __all__ = [
     "FULL_TEXT_ATTACHED",
     "MEMBER_ADDED",
     "PROJECT_CREATED",
+    "RETRIEVAL_STATUS_UPDATED",
     "ExampleProtocol",
     "FullText",
     "LifecycleError",
@@ -1064,6 +1171,8 @@ __all__ = [
     "ProjectSummary",
     "ProtocolRef",
     "RetrievalItem",
+    "RetrievalStatus",
+    "RetrievalStatusNote",
     "StageProgress",
     "WrongDocumentNote",
     "add_member",
@@ -1094,6 +1203,7 @@ __all__ = [
     "require_lead",
     "require_project_lead",
     "retrieval",
+    "set_retrieval_status",
     "source_yaml",
     "visible_reports",
     "wrong_documents",

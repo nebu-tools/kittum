@@ -22,7 +22,7 @@ from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
-from kittum.core import Clock, Id, NotFoundError, Record, new_id
+from kittum.core import Clock, Id, NotFoundError, Record, canonical_doi, new_id
 from kittum.corpus import latest_revision, propose_study_links, reports
 from kittum.enrich import (
     SOURCES,
@@ -52,6 +52,7 @@ ENRICHMENT_JOB = "enrich.revision"
 ENRICHMENT_REQUESTED = "enrichment.requested"
 RECORDS_ENRICHED = "enrichment.records_enriched"
 ENRICHMENT_FINISHED = "enrichment.finished"
+IDENTIFIERS_CORRECTED = "enrichment.identifiers_corrected"
 
 type RunStatus = Literal["queued", "running", "done", "failed"]
 type Trigger = Literal["corpus_built", "requested", "retry"]
@@ -65,6 +66,14 @@ class SourceFailureView(Record):
     """The last HTTP status, when the source answered at all."""
     message: str | None = None
     """What the source said about the failure, in its own words."""
+    returned_title: str | None = None
+    """When `kind == "other_work"`, the title of the work the source returned."""
+    returned_doi: str | None = None
+    """When `kind == "other_work"`, the DOI of the work the source returned."""
+    returned_pmid: str | None = None
+    """When `kind == "other_work"`, the PMID of the work the source returned."""
+    returned_pmcid: str | None = None
+    """When `kind == "other_work"`, the PMCID of the work the source returned."""
 
 
 class SourceProgress(Record):
@@ -130,6 +139,8 @@ class RecordFlag(Record):
     """Kinds of notice that update the record (`correction`, ...), retractions aside."""
     sources: tuple[str, ...]
     open_access: bool
+    failures: tuple[SourceFailureView, ...] = ()
+    """Sources that failed for this record in the run that last enriched it."""
 
 
 def _event(project_id: Id, type: str, actor_id: Id, payload: dict[str, Any]) -> EventDraft:
@@ -383,12 +394,24 @@ def record_enrichment(tx: Tx, project_id: Id, occurrence_id: Id) -> RecordEnrich
 
 def record_flags(tx: Tx, project_id: Id) -> list[RecordFlag]:
     """What enrichment found for each enriched record: retractions and other notices, the
-    sources that filled a field, and whether an open-access location is known."""
+    sources that filled a field, whether an open-access location is known, and any source failures
+    from the run that last enriched it."""
     rows = tx.execute(
         "select occurrence_id, retracted, updates, field_sources, oa_locations"
         " from record_enrichment where project_id = %s order by occurrence_id",
         (project_id,),
     ).fetchall()
+    failure_rows = tx.execute(
+        "select distinct on (e.occurrence_id) e.occurrence_id, e.failed"
+        " from enrichment_run_record e join enrichment_run r on r.id = e.run_id"
+        " where r.project_id = %s"
+        " order by e.occurrence_id, r.requested_at desc, r.id desc",
+        (project_id,),
+    ).fetchall()
+    failures_by_occ = {
+        r["occurrence_id"]: tuple(SourceFailureView.model_validate(f) for f in r["failed"])
+        for r in failure_rows
+    }
     return [
         RecordFlag(
             occurrence_id=r["occurrence_id"],
@@ -402,9 +425,100 @@ def record_flags(tx: Tx, project_id: Id) -> list[RecordFlag]:
             ),
             sources=tuple(s for s in SOURCES if any(f["source"] == s for f in r["field_sources"])),
             open_access=any(o.get("format") in ("pdf", "xml") for o in r["oa_locations"]),
+            failures=failures_by_occ.get(r["occurrence_id"], ()),
         )
         for r in rows
     ]
+
+
+def correct_record_identifiers(
+    tx: Tx,
+    project_id: Id,
+    occurrence_id: Id,
+    *,
+    doi: str | None,
+    pmid: str | None,
+    pmcid: str | None,
+    reason: str = "",
+    actor_id: Id,
+    ledger: Ledger,
+    clock: Clock,
+) -> RecordEnrichmentView:
+    """Correct or clear a record's identifiers (e.g. after a source answered for another work).
+    Updates `source_occurrence` and `record_enrichment`, clears `other_work` failures in the latest
+    run for this occurrence, and appends `enrichment.identifiers_corrected` to the ledger."""
+    occ = tx.execute(
+        "select occurrence_id, doi, pmid, pmcid from source_occurrence"
+        " where project_id = %s and occurrence_id = %s",
+        (project_id, occurrence_id),
+    ).fetchone()
+    if occ is None:
+        raise NotFoundError(f"record {occurrence_id} not found")
+    clean_doi = canonical_doi(doi.strip()) if doi and doi.strip() else None
+    clean_pmid = pmid.strip() if pmid and pmid.strip() else None
+    clean_pmcid = pmcid.strip() if pmcid and pmcid.strip() else None
+    clean_reason = reason.strip()
+
+    ledger.append(
+        tx,
+        _event(
+            project_id,
+            IDENTIFIERS_CORRECTED,
+            actor_id,
+            {
+                "occurrence_id": str(occurrence_id),
+                "before": {"doi": occ["doi"], "pmid": occ["pmid"], "pmcid": occ["pmcid"]},
+                "after": {"doi": clean_doi, "pmid": clean_pmid, "pmcid": clean_pmcid},
+                **({"reason": clean_reason} if clean_reason else {}),
+            },
+        ),
+    )
+    tx.execute(
+        "update source_occurrence set doi = %s, pmid = %s, pmcid = %s"
+        " where project_id = %s and occurrence_id = %s",
+        (clean_doi, clean_pmid, clean_pmcid, project_id, occurrence_id),
+    )
+    enriched = tx.execute(
+        "select field_sources from record_enrichment where project_id = %s and occurrence_id = %s",
+        (project_id, occurrence_id),
+    ).fetchone()
+    if enriched is not None:
+        kept_sources = [
+            f for f in enriched["field_sources"] if f.get("field") not in ("doi", "pmid", "pmcid")
+        ]
+        for field_name, val in (("doi", clean_doi), ("pmid", clean_pmid), ("pmcid", clean_pmcid)):
+            if val is not None:
+                kept_sources.append({"field": field_name, "source": "lead"})
+        tx.execute(
+            "update record_enrichment set doi = %s, pmid = %s, pmcid = %s,"
+            " field_sources = %s, enriched_at = %s"
+            " where project_id = %s and occurrence_id = %s",
+            (
+                clean_doi,
+                clean_pmid,
+                clean_pmcid,
+                Jsonb(kept_sources),
+                clock.now(),
+                project_id,
+                occurrence_id,
+            ),
+        )
+    latest_err = tx.execute(
+        "select e.run_id, e.failed from enrichment_run_record e"
+        " join enrichment_run r on r.id = e.run_id"
+        " where r.project_id = %s and e.occurrence_id = %s"
+        " order by r.requested_at desc, r.id desc limit 1",
+        (project_id, occurrence_id),
+    ).fetchone()
+    if latest_err is not None:
+        remaining = [f for f in latest_err["failed"] if f.get("kind") != "other_work"]
+        if len(remaining) != len(latest_err["failed"]):
+            tx.execute(
+                "update enrichment_run_record set failed = %s"
+                " where run_id = %s and occurrence_id = %s",
+                (Jsonb(remaining), latest_err["run_id"], occurrence_id),
+            )
+    return record_enrichment(tx, project_id, occurrence_id)
 
 
 # The job
@@ -621,12 +735,14 @@ __all__ = [
     "ENRICHMENT_FINISHED",
     "ENRICHMENT_JOB",
     "ENRICHMENT_REQUESTED",
+    "IDENTIFIERS_CORRECTED",
     "RECORDS_ENRICHED",
     "EnrichmentRun",
     "RecordEnrichmentView",
     "RecordFlag",
     "SourceFailureView",
     "SourceProgress",
+    "correct_record_identifiers",
     "enrichment_handler",
     "enrichment_run",
     "latest_enrichment_run",

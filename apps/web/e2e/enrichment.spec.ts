@@ -205,7 +205,7 @@ test("a lead enriches the corpus from the open sources and fetches open-access f
   await test.step("the lead uploads one trial by hand, then fetches the rest from open access", async () => {
     await lead.goto(`/p/${projectId}/retrieval?as=${leadId}`);
     const counts = lead.getByTestId("retrieval-counts");
-    await expect(counts).toHaveText("0 of 4 reports sought have a PDF");
+    await expect(counts).toHaveText("4 sought = 0 with PDF + 3 without + 1 registry record");
     const titles = await lead.getByTestId("retrieval-row").locator("h2").allTextContents();
     for (let i = 0; i < titles.findIndex((t) => t.startsWith(VITAMIN_C)); i++) {
       await lead.keyboard.press("j");
@@ -215,7 +215,7 @@ test("a lead enriches the corpus from the open sources and fetches open-access f
     await dialog.getByLabel("PDF file").setInputFiles(VITAMIN_C_PDF);
     await dialog.getByLabel("Licence").fill("CC BY 4.0");
     await dialog.getByRole("button", { name: "Attach the PDF" }).click();
-    await expect(counts).toHaveText("1 of 4 reports sought have a PDF");
+    await expect(counts).toHaveText("4 sought = 1 with PDF + 2 without + 1 registry record");
 
     await lead.keyboard.press("o");
     await expect(lead.getByTestId("open-access-status")).toHaveText(
@@ -224,7 +224,7 @@ test("a lead enriches the corpus from the open sources and fetches open-access f
         timeout: 60_000,
       },
     );
-    await expect(counts).toHaveText("2 of 4 reports sought have a PDF");
+    await expect(counts).toHaveText("4 sought = 2 with PDF + 1 without + 1 registry record");
     // Semantic Scholar and CORE need a key, which the stack does not have. The settings that
     // would enable them are named on hover only.
     const skipped = lead.getByTestId("skipped-sources");
@@ -243,9 +243,9 @@ test("a lead enriches the corpus from the open sources and fetches open-access f
     // is fetched.
     const lesotho = retrievalRow(LESOTHO);
     await expect(lesotho.getByTestId("attempt")).toHaveText([
-      /^1Europe PMCeuropepmc\.orgRefused, HTTP 403CC BY$/,
-      /^2PubMed CentralAsked pmc-oa-opendata\.s3\.amazonaws\.comNamed 1 file$/,
-      /^3PubMed Centralpmc-oa-opendata\.s3\.amazonaws\.comFetchedCC BY$/,
+      /^1Europe PMCeuropepmc\.orgRefused, HTTP 403.*CC BY$/,
+      /^2PubMed CentralAsked pmc-oa-opendata\.s3\.amazonaws\.comNamed 1 file.*$/,
+      /^3PubMed Centralpmc-oa-opendata\.s3\.amazonaws\.comFetched.*CC BY$/,
     ]);
     await expect(lesotho.getByTestId("full-text-status")).toContainText("PDF, 13 pages");
     await expect(lesotho.getByTestId("full-text-status")).toContainText(
@@ -319,7 +319,7 @@ test("a lead enriches the corpus from the open sources and fetches open-access f
     await scan.getByRole("button", { name: "Attach" }).click();
     await expect(held).toHaveCount(0);
     await expect(lead.getByTestId("retrieval-counts")).toHaveText(
-      "3 of 4 reports sought have a PDF",
+      "4 sought = 3 with PDF + 1 without + 0 registry records",
     );
     await expect(lead.getByTestId("missing-count")).toHaveText("1");
     await expect(lead.getByTestId("registry-count")).toHaveText("0");

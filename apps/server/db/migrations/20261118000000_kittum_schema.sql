@@ -154,6 +154,7 @@ create table search_execution (
     ended_at timestamptz not null,
     raw_artifact_hashes jsonb not null default '[]'::jsonb,
     skipped_record_ids jsonb not null default '[]'::jsonb,
+    file_name text,
     created_at timestamptz not null default now(),
     unique (id, project_id)
 );
@@ -1390,8 +1391,22 @@ create table retrieval_upload (
 
 create index retrieval_upload_by_project on retrieval_upload (project_id, status, uploaded_at);
 
+-- Manual retrieval status set by the methods lead for reports without a PDF yet
+-- (`requested` from a library or authors, or `unavailable`).
+create table retrieval_status (
+    project_id uuid not null references project (id),
+    report_id uuid not null references report (id),
+    status text not null check (status in ('requested', 'unavailable')),
+    note text,
+    actor_id uuid not null references actor (id),
+    recorded_at timestamptz not null,
+    event_id uuid not null,
+    primary key (project_id, report_id)
+);
+
 -- migrate:down
 
+drop table retrieval_status;
 drop table retrieval_upload;
 drop table retrieval_run_report;
 drop table retrieval_run;

@@ -738,6 +738,14 @@
             "title": "Appraisals",
             "type": "array"
           },
+          "authors": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Authors",
+            "type": "array"
+          },
           "journal": {
             "anyOf": [
               {
@@ -899,6 +907,14 @@
           "appraisal": {
             "$ref": "#/components/schemas/Appraisal"
           },
+          "authors": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Authors",
+            "type": "array"
+          },
           "layer": {
             "$ref": "#/components/schemas/ReviewLayer"
           },
@@ -908,6 +924,17 @@
             },
             "title": "Mentions",
             "type": "array"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
           }
         },
         "required": [
@@ -924,6 +951,14 @@
           "answered": {
             "title": "Answered",
             "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by": {
+            "$ref": "#/components/schemas/Id"
           },
           "domains": {
             "items": {
@@ -960,6 +995,18 @@
           "result": {
             "title": "Result",
             "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
           }
         },
         "required": [
@@ -970,7 +1017,9 @@
           "overridden",
           "domains",
           "answered",
-          "open"
+          "open",
+          "created_by",
+          "created_at"
         ],
         "title": "AppraisalSummary",
         "type": "object"
@@ -1490,6 +1539,18 @@
         "additionalProperties": false,
         "description": "One step of the waterfall for one report: a lookup that asked a source about the report,\nor a fetch of one file location.",
         "properties": {
+          "attempted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attempted At"
+          },
           "check": {
             "anyOf": [
               {
@@ -2637,6 +2698,17 @@
         "additionalProperties": false,
         "description": "A search whose records are in the corpus, as the corpus view names it.",
         "properties": {
+          "file_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Name"
+          },
           "id": {
             "$ref": "#/components/schemas/Id"
           },
@@ -2713,6 +2785,57 @@
           "reports"
         ],
         "title": "CorpusView",
+        "type": "object"
+      },
+      "CorrectIdentifiersRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "doi": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doi"
+          },
+          "pmcid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pmcid"
+          },
+          "pmid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pmid"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "actor_id"
+        ],
+        "title": "CorrectIdentifiersRequest",
         "type": "object"
       },
       "CountRequest": {
@@ -4646,6 +4769,18 @@
       "IdentityRevision": {
         "additionalProperties": false,
         "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
           "event_id": {
             "anyOf": [
               {
@@ -4843,6 +4978,17 @@
           "encoding": {
             "$ref": "#/components/schemas/UploadEncoding",
             "default": "text"
+          },
+          "file_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Name"
           },
           "format": {
             "title": "Format",
@@ -8264,6 +8410,14 @@
         "additionalProperties": false,
         "description": "What the corpus list shows beside a record.",
         "properties": {
+          "failures": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SourceFailureView"
+            },
+            "title": "Failures",
+            "type": "array"
+          },
           "occurrence_id": {
             "$ref": "#/components/schemas/Id"
           },
@@ -8585,6 +8739,14 @@
         "additionalProperties": false,
         "description": "What the review screen shows about the report; the corpus owns the real record.",
         "properties": {
+          "authors": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Authors",
+            "type": "array"
+          },
           "citation": {
             "default": "",
             "title": "Citation",
@@ -8604,6 +8766,17 @@
             "default": "",
             "title": "Title",
             "type": "string"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
           }
         },
         "title": "ReportInfo",
@@ -8645,6 +8818,18 @@
                 "type": "null"
               }
             ]
+          },
+          "last_attempted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Attempted At"
           },
           "licence": {
             "anyOf": [
@@ -8709,6 +8894,14 @@
       "ReportSummary": {
         "additionalProperties": false,
         "properties": {
+          "authors": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Authors",
+            "type": "array"
+          },
           "citation": {
             "title": "Citation",
             "type": "string"
@@ -8730,6 +8923,17 @@
           "title": {
             "title": "Title",
             "type": "string"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
           }
         },
         "required": [
@@ -8777,6 +8981,14 @@
         "additionalProperties": false,
         "description": "A report of the corpus and its full text, for the methods lead's upload queue. `outcomes`\nholds the report's current outcome per screened scope and stage (`include`, `exclude`,\n`conflict`, or None while it is being screened). `wrong_document` is the latest reviewer's\n\"wrong document\" on a PDF the report had, while it has no full text again.",
         "properties": {
+          "authors": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Authors",
+            "type": "array"
+          },
           "doi": {
             "anyOf": [
               {
@@ -8830,6 +9042,17 @@
             "title": "Outcomes",
             "type": "object"
           },
+          "pmid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pmid"
+          },
           "registry_ids": {
             "items": {
               "type": "string"
@@ -8839,6 +9062,16 @@
           },
           "report_id": {
             "$ref": "#/components/schemas/Id"
+          },
+          "retrieval_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RetrievalStatusNote"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "study_id": {
             "$ref": "#/components/schemas/Id"
@@ -8882,6 +9115,83 @@
           "full_text"
         ],
         "title": "RetrievalItem",
+        "type": "object"
+      },
+      "RetrievalStatus": {
+        "enum": [
+          "requested",
+          "unavailable"
+        ],
+        "type": "string"
+      },
+      "RetrievalStatusNote": {
+        "additionalProperties": false,
+        "description": "A manual retrieval status set by the methods lead for a report without a PDF yet.",
+        "properties": {
+          "actor_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RetrievalStatus"
+          }
+        },
+        "required": [
+          "status",
+          "actor_id",
+          "recorded_at"
+        ],
+        "title": "RetrievalStatusNote",
+        "type": "object"
+      },
+      "RetrievalStatusRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RetrievalStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "actor_id",
+          "status"
+        ],
+        "title": "RetrievalStatusRequest",
         "type": "object"
       },
       "RetryPlan": {
@@ -9445,6 +9755,7 @@
           "report": {
             "$ref": "#/components/schemas/ReportInfo",
             "default": {
+              "authors": [],
               "citation": "",
               "licence": "",
               "study_label": "",
@@ -9926,6 +10237,17 @@
             "format": "date-time",
             "title": "Ended At",
             "type": "string"
+          },
+          "file_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Name"
           },
           "id": {
             "$ref": "#/components/schemas/Id"
@@ -10492,6 +10814,50 @@
           "reason": {
             "title": "Reason",
             "type": "string"
+          },
+          "returned_doi": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Returned Doi"
+          },
+          "returned_pmcid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Returned Pmcid"
+          },
+          "returned_pmid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Returned Pmid"
+          },
+          "returned_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Returned Title"
           },
           "source": {
             "title": "Source",
@@ -11099,6 +11465,33 @@
           "result"
         ],
         "title": "StartBody",
+        "type": "object"
+      },
+      "StartOpenAccessRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "report_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Id"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report Ids"
+          }
+        },
+        "required": [
+          "actor_id"
+        ],
+        "title": "StartOpenAccessRequest",
         "type": "object"
       },
       "StartRequest": {
@@ -15514,6 +15907,70 @@
         ]
       }
     },
+    "/api/projects/{project_id}/enrichment/records/{occurrence_id}/identifiers": {
+      "post": {
+        "description": "Correct or clear a record's identifiers (e.g. after a wrong match) and clear its\nwrong-match failure.",
+        "operationId": "correctRecordIdentifiers",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "occurrence_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Occurrence Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorrectIdentifiersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordEnrichmentView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Correct Identifiers",
+        "tags": [
+          "enrichment"
+        ]
+      }
+    },
     "/api/projects/{project_id}/enrichment/runs": {
       "post": {
         "description": "Enrich every record of the newest identity revision from the open sources. A run that is\nstill going is returned instead of a second one.",
@@ -17774,7 +18231,7 @@
     },
     "/api/projects/{project_id}/retrieval/open-access": {
       "post": {
-        "description": "Walk the open-access waterfall for every report sought for retrieval without a full text.",
+        "description": "Walk the open-access waterfall for every report sought for retrieval without a full text,\nor only the named `report_ids`.",
         "operationId": "startOpenAccessRetrieval",
         "parameters": [
           {
@@ -17792,7 +18249,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/StartRequest"
+                "$ref": "#/components/schemas/StartOpenAccessRequest"
               }
             }
           },
@@ -17943,6 +18400,78 @@
           }
         },
         "summary": "List Attempts",
+        "tags": [
+          "enrichment"
+        ]
+      }
+    },
+    "/api/projects/{project_id}/retrieval/reports/{report_id}/status": {
+      "post": {
+        "description": "Set or clear a manual retrieval status (`requested`, `unavailable`) for a report.",
+        "operationId": "setRetrievalStatus",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "report_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Report Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetrievalStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/RetrievalStatusNote"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Setretrievalstatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Retrieval Status",
         "tags": [
           "enrichment"
         ]

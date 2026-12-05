@@ -261,7 +261,7 @@ export function Mentions({
             ) : onAdopt ? (
               <button
                 type="button"
-                className={`rounded-[4px] px-2 text-sm text-petrol hover:bg-petrol-wash ${current ? "" : "opacity-0 group-hover:opacity-100 focus:opacity-100"}`}
+                className="rounded-[4px] px-2 text-sm text-petrol hover:bg-petrol-wash"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={(event) => {
                   event.stopPropagation();

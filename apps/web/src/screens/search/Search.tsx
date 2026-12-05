@@ -33,7 +33,6 @@ export function SearchScreen() {
   const [form, setForm] = useState<"import" | "run" | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
-  const [showMissed, setShowMissed] = useState(0);
   const items = useRef<Array<HTMLElement | null>>([]);
   const canAdd = lead && protocol !== null;
   const { topics, pools, reload } = useKnownPools(tick);
@@ -206,12 +205,12 @@ export function SearchScreen() {
             </span>
             <span className="text-md">
               known papers found ({Math.round((totals.found / totals.size) * 100)}%)
+              {totals.missed ? (
+                <>
+                  , <span data-testid="pool-missed">{totals.missed}</span> not found
+                </>
+              ) : null}
             </span>
-            {totals.missed ? (
-              <Button kind="quiet" size="sm" onClick={() => setShowMissed((n) => n + 1)}>
-                Show the <span data-testid="pool-missed">{totals.missed}</span> missing
-              </Button>
-            ) : null}
           </p>
         ) : null}
         <p className="mt-1 text-sm text-ink-2">
@@ -302,12 +301,32 @@ export function SearchScreen() {
         </div>
         {canAdd && topics.length ? (
           <aside>
-            <KnownPools topics={topics} pools={pools} onChanged={reload} showMissed={showMissed} />
+            <KnownPools topics={topics} pools={pools} onChanged={reload} />
           </aside>
         ) : null}
       </div>
     </Page>
   );
+}
+
+/** Extracts a date range stated in the search's limits or query syntax, if any. */
+function queryDateRange(e: SearchExecution): string | null {
+  const limits = e.plan.limits ?? [];
+  const limitRange = limits.find((l) =>
+    /\b(19|20)\d{2}\b.*\b(19|20)\d{2}\b|\bdate\b|\bsince\b|\bfrom\b/i.test(l),
+  );
+  if (limitRange) return limitRange;
+  const text = `${e.plan.strategy}\n${e.query_translation ?? ""}`;
+  // PubMed: 2024/01/01:2024/03/31[dp] or 2020:2025[pdat]
+  const pubmed =
+    /(\d{4}(?:\/\d{2}(?:\/\d{2})?)?)\s*:\s*(\d{4}(?:\/\d{2}(?:\/\d{2})?)?)\s*\[(?:dp|pdat|edat|crdt|mhda|dcom)\]/i.exec(
+      text,
+    );
+  if (pubmed) return `${pubmed[1]} – ${pubmed[2]}`;
+  // Europe PMC / Lucene: FIRST_PDATE:[2024-01-01 TO 2024-03-31] or PUB_YEAR:[2020 TO 2025]
+  const lucene = /(?:FIRST_PDATE|PUB_YEAR|PDATE):\[([^\]]+?)\s+TO\s+([^\]]+?)\]/i.exec(text);
+  if (lucene) return `${lucene[1]} – ${lucene[2]}`;
+  return null;
 }
 
 function Execution({
@@ -325,6 +344,7 @@ function Execution({
   const skipped = e.skipped_record_ids?.length ?? 0;
   const differs = e.reported_count !== e.retrieved_count;
   const name = sourceLabel(e.plan.source, e.plan.platform);
+  const dateRange = queryDateRange(e);
   const [copied, setCopied] = useState(false);
   const copy = () =>
     void navigator.clipboard?.writeText(e.plan.strategy).then(() => {
@@ -347,9 +367,19 @@ function Execution({
               : undefined
           }
         >
-          {e.kind === "live_api" ? "Run live by Kittum" : "Imported from an export file"}, {start}
+          {e.kind === "live_api"
+            ? "Run live by Kittum"
+            : e.file_name
+              ? `Imported from ${e.file_name}`
+              : "Imported from an export file"}
+          , {start}
           {end !== start ? ` to ${formatTime(e.ended_at)}` : ""}
         </span>
+        {dateRange ? (
+          <span data-testid="search-date-range" className="text-ink-2">
+            Date range: {dateRange}
+          </span>
+        ) : null}
         <span className="ml-auto text-ink" data-testid="search-counts">
           {e.reported_count} reported, {e.retrieved_count} retrieved
         </span>

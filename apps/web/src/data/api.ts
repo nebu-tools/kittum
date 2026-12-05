@@ -345,10 +345,16 @@ export const makeApiWorkbench = (): Workbench => ({
   runSearch: ({ projectId, as, plan }) =>
     call((api) => api.runSearch(projectId, { payload: { plan, actor_id: as } })),
 
-  importSearch: ({ projectId, as, plan, data, format }) =>
+  importSearch: ({ projectId, as, plan, data, format, fileName }) =>
     call((api) =>
       api.importSearchFile(projectId, {
-        payload: { plan, ...upload(data), format, actor_id: as },
+        payload: {
+          plan,
+          ...upload(data),
+          format,
+          ...(fileName ? { file_name: fileName } : {}),
+          actor_id: as,
+        },
       }),
     ),
 
@@ -727,11 +733,29 @@ export const makeApiWorkbench = (): Workbench => ({
       call((api) => api.getRecordEnrichment(projectId, occurrenceId, { params: reviewer(as) })),
     ),
 
+  correctRecordIdentifiers: ({ projectId, as, occurrenceId, doi, pmid, pmcid, reason }) =>
+    call((api) =>
+      api.correctRecordIdentifiers(projectId, occurrenceId, {
+        payload: { actor_id: as, doi, pmid, pmcid, ...(reason ? { reason } : {}) },
+      }),
+    ),
+
   openAccess: ({ projectId, as }) =>
     orNull(call((api) => api.getLatestOpenAccessRetrieval(projectId, { params: reviewer(as) }))),
 
-  startOpenAccess: ({ projectId, as }) =>
-    call((api) => api.startOpenAccessRetrieval(projectId, { payload: { actor_id: as } })),
+  startOpenAccess: ({ projectId, as, reportIds }) =>
+    call((api) =>
+      api.startOpenAccessRetrieval(projectId, {
+        payload: { actor_id: as, ...(reportIds ? { report_ids: reportIds } : {}) },
+      }),
+    ),
+
+  setRetrievalStatus: ({ projectId, as, reportId, status, note }) =>
+    call((api) =>
+      api.setRetrievalStatus(projectId, reportId, {
+        payload: { actor_id: as, status, ...(note !== undefined ? { note } : {}) },
+      }),
+    ),
 
   retryPreview: ({ projectId, as }) =>
     call((api) => api.previewRetry(projectId, { params: reviewer(as) })),
@@ -912,6 +936,8 @@ export const makeApiWorkbench = (): Workbench => ({
           pages: screen.layer.pages,
         },
         mentions: screen.mentions.map((m) => [m.question_id, m.mentions.map(anchorView)] as const),
+        authors: screen.authors ?? [],
+        year: screen.year ?? null,
       })),
     ),
 

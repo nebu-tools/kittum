@@ -279,6 +279,7 @@ def import_file(
     actor_id: Id,
     artifacts: ArtifactStore,
     clock: Clock | None = None,
+    file_name: str | None = None,
 ) -> SearchExecution:
     """Import records from an exported file in one of `IMPORT_FORMATS`.
 
@@ -304,6 +305,7 @@ def import_file(
         reported_count=len(records),
         retrieved_count=len(records),
         raw_artifact_hashes=(raw_hash,),
+        file_name=file_name.strip() if file_name and file_name.strip() else None,
         records=tuple(records),
     )
     return record_execution(

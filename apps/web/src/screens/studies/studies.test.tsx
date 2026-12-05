@@ -43,23 +43,30 @@ const REGISTRY = "Text messaging trial registration";
 const ORPHAN = "A record OpenAlex could not place";
 
 const CORPUS: CorpusView = {
-  revision: { id: "rev-1", project_id: PROJECT, event_seq: 19 },
+  revision: {
+    id: "rev-1",
+    project_id: PROJECT,
+    event_seq: 19,
+    created_at: "2026-11-08T19:57:00Z",
+  },
   searches: [
     {
       id: "s-1",
       kind: "file_import",
       platform: "PubMed",
-      retrieved_count: 4,
+      retrieved_count: 5,
       source: "medline",
       started_at: "2026-11-08T19:55:00Z",
+      file_name: "pubmed-export.nbib",
     },
     {
       id: "s-2",
       kind: "file_import",
       platform: "Europe PMC",
-      retrieved_count: 1,
+      retrieved_count: 2,
       source: "source1",
       started_at: "2026-11-08T19:56:00Z",
+      file_name: "epmc-export.ris",
     },
   ],
   reports: [
@@ -70,6 +77,16 @@ const CORPUS: CorpusView = {
       records: [
         record("o-a", "medline", PAPER, "10.1/sms"),
         record("o-b", "source1", PAPER, "10.1/sms"),
+      ],
+      search_ids: ["s-1", "s-2"],
+    },
+    {
+      report_id: "r-1b",
+      study_id: "st-1b",
+      relation: "same_record",
+      records: [
+        record("o-f", "medline", "Second duplicate trial", "10.1/dup2"),
+        record("o-g", "source1", "Second duplicate trial", "10.1/dup2"),
       ],
       search_ids: ["s-1", "s-2"],
     },
@@ -100,6 +117,13 @@ const CORPUS: CorpusView = {
       evidence: ["Same DOI 10.1/sms"],
       linked_by: "confirmed",
       occurrence_ids: ["o-a", "o-b"],
+      relation: "same_record",
+      revision_id: "rev-1",
+    },
+    {
+      evidence: ["Same DOI 10.1/dup2"],
+      linked_by: "confirmed",
+      occurrence_ids: ["o-f", "o-g"],
       relation: "same_record",
       revision_id: "rev-1",
     },
@@ -154,13 +178,29 @@ const RUN: EnrichmentRun = {
 };
 
 const ALL = ["openalex", "europepmc", "crossref", "unpaywall", "pubtator"];
-const FLAGS: ReadonlyArray<RecordFlag> = ["o-a", "o-b", "o-c", "o-d", "o-e"].map((id) => ({
-  occurrence_id: id,
-  retracted: false,
-  updates: [],
-  open_access: false,
-  sources: id === "o-d" ? ALL.filter((s) => s !== "openalex") : ALL,
-}));
+const FLAGS: ReadonlyArray<RecordFlag> = ["o-a", "o-b", "o-f", "o-g", "o-c", "o-d", "o-e"].map(
+  (id) => ({
+    occurrence_id: id,
+    retracted: false,
+    updates: [],
+    open_access: false,
+    sources: id === "o-d" ? ALL.filter((s) => s !== "openalex") : ALL,
+    failures:
+      id === "o-d"
+        ? [
+            {
+              source: "openalex",
+              reason: "answered for DOI 10.1/wrong-work, not 10.1/orphan",
+              kind: "other_work" as const,
+              status: null,
+              message: null,
+              returned_title: "Unrelated cardiology study",
+              returned_doi: "10.1/wrong-work",
+            },
+          ]
+        : [],
+  }),
+);
 
 const enriched = (id: string): RecordEnrichment => ({
   occurrence_id: id,
@@ -194,6 +234,7 @@ const enriched = (id: string): RecordEnrichment => ({
 
 function mountStudies() {
   const confirmed: string[] = [];
+  const corrected: Array<{ occurrenceId: string; doi: string | null }> = [];
   const workbench: Workbench = {
     ...makeMockWorkbench(),
     corpus: () => Effect.succeed(CORPUS),
@@ -206,6 +247,10 @@ function mountStudies() {
     enrichment: () => Effect.succeed(RUN),
     enrichmentFlags: () => Effect.succeed(FLAGS),
     recordEnrichment: ({ occurrenceId }) => Effect.succeed(enriched(occurrenceId)),
+    correctRecordIdentifiers: ({ occurrenceId, doi }) => {
+      corrected.push({ occurrenceId, doi });
+      return Effect.succeed({ ...enriched(occurrenceId), doi, failures: [] });
+    },
     link: (request) => {
       if ("proposalId" in request && request.proposalId) confirmed.push(request.proposalId);
       return Effect.succeed(CORPUS.revision);
@@ -221,7 +266,7 @@ function mountStudies() {
   document.body.replaceChildren(container);
   const root = createRoot(container);
   root.render(<RouterProvider router={router} />);
-  return { confirmed, unmount: () => root.unmount() };
+  return { confirmed, corrected, unmount: () => root.unmount() };
 }
 
 let unmount: (() => void) | undefined;
@@ -236,10 +281,12 @@ describe("studies", () => {
     unmount = app.unmount;
 
     // The strip is a sum; the summary names the open work, not the figures again.
-    await expect.element(page.getByTestId("corpus-records")).toHaveTextContent("5");
-    await expect.element(page.getByTestId("corpus-duplicates")).toHaveTextContent("1");
-    await expect.element(page.getByTestId("corpus-reports")).toHaveTextContent("4");
-    await expect.element(page.getByTestId("corpus-studies")).toHaveTextContent("4");
+    await expect.element(page.getByTestId("corpus-records")).toHaveTextContent("7");
+    await expect.element(page.getByTestId("corpus-duplicates")).toHaveTextContent("2");
+    await expect.element(page.getByTestId("corpus-reports")).toHaveTextContent("5");
+    await expect.element(page.getByTestId("corpus-studies")).toHaveTextContent("5");
+    await expect.element(page.getByTestId("corpus-built-at")).toBeVisible();
+    expect(page.getByTestId("corpus-built-at").element().textContent).toContain("Corpus built");
     await expect
       .element(page.getByRole("button", { name: "Review 1 proposed link" }))
       .toBeVisible();
@@ -263,6 +310,21 @@ describe("studies", () => {
     expect(text).toContain("1 wrong match from OpenAlex");
     expect(text).toContain("Europe PMC failed for 1 record");
     expect(text).toContain("Free 2025 " + ORPHAN);
+    // Wrong-match card shows what the source returned, has narrower width, and offers a correcting action.
+    const wrongCard = problems.getByTestId("wrong-match-card");
+    expect(wrongCard.element().className).toContain("max-w-[36rem]");
+    const returnedEl = wrongCard.getByTestId("wrong-match-returned");
+    await expect.element(returnedEl).toBeVisible();
+    expect(returnedEl.element().textContent).toContain("Unrelated cardiology study");
+    expect(returnedEl.element().textContent).toContain("DOI 10.1/wrong-work");
+    await wrongCard.getByRole("button", { name: "Correct identifiers" }).click();
+    const dialog = page.getByRole("dialog", { name: "Correct identifiers" });
+    await expect.element(dialog).toBeVisible();
+    await dialog.getByLabelText(/^DOI/).fill("10.1/fixed-orphan");
+    await dialog.getByRole("button", { name: "Save identifiers" }).click();
+    await expect
+      .poll(() => app.corrected)
+      .toEqual([{ occurrenceId: "o-d", doi: "10.1/fixed-orphan" }]);
     // Only the failed call can be retried; a wrong match needs a person.
     await expect
       .element(problems.getByRole("button", { name: "Retry the failed source" }))
@@ -274,29 +336,42 @@ describe("studies", () => {
     await press("Escape");
     await expect.element(detail).not.toBeInTheDocument();
 
-    // The confirmed duplicate is one row: name, match, searches, status; its records are folded.
-    const group = page.getByTestId("linked-study");
+    // Confirmed duplicates use row toggles (not "Show 2 records") and grey repeated column values.
+    const group = page.getByTestId("linked-study").first();
+    const secondGroup = page.getByTestId("linked-study").nth(1);
     const row = group.element().textContent ?? "";
     expect(row).toContain("Free 2025 " + PAPER);
     expect(row).toContain("Same DOI");
     expect(row).toContain("MEDLINE, Europe PMC");
+    expect(row).not.toContain("Show 2 records");
     // The row names the study once: the folded group does not repeat its title.
     expect(row.split(PAPER).length - 1).toBe(1);
     expect(row).toContain("Confirmed");
+    // Second row repeats Same DOI, MEDLINE/Europe PMC, Confirmed -> muted via data-repeated.
+    expect(secondGroup.element().querySelectorAll('[data-repeated="true"]').length).toBeGreaterThan(
+      0,
+    );
     await expect
       .element(group.getByTestId("link-reason"))
       .toHaveTextContent("MergedSame DOI 10.1/sms. The methods lead confirmed it.");
     await expect.element(group.getByTestId("study-record").first()).not.toBeVisible();
 
+    // Clicking the row toggle opens a linked study (even selecting its first record), and clicking
+    // it again collapses it cleanly instead of staying stuck open.
+    const secondToggle = secondGroup.getByRole("button", { name: /records/ });
+    await secondToggle.click();
+    await expect.element(secondGroup.getByTestId("study-record").first()).toBeVisible();
+    await secondToggle.click();
+    await expect.element(secondGroup.getByTestId("study-record").first()).not.toBeVisible();
+
     // From the top: the proposal, then the folded group's first record, which unfolds it.
-    await press("k");
-    await press("k");
-    await press("k");
-    await press("k");
-    await press("k");
+    for (let i = 0; i < 8; i++) await press("k");
     await expect.element(page.getByTestId("proposal")).toHaveAttribute("aria-current", "true");
     await press("j");
     await expect.element(group.getByTestId("study-record").first()).toBeVisible();
+    // Identifiers and actions are split into aligned lines.
+    await expect.element(group.getByTestId("record-ids").first()).toBeVisible();
+    await expect.element(group.getByTestId("record-actions").first()).toBeVisible();
     await expect.element(group.getByRole("button", { name: /Split out/ })).toBeVisible();
     await expect
       .element(group.getByRole("button", { name: /Merge with another study/ }))

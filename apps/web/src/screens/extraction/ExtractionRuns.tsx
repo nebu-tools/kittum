@@ -878,6 +878,8 @@ function RequestRun({
           report: {
             study_label: label.trim() || report.registry_ids[0] || report.doi || "",
             title: report.title,
+            authors: report.authors ?? [],
+            year: report.year ?? null,
             citation: [report.journal, report.year].filter(Boolean).join(" "),
             licence: report.full_text.licence ?? "",
           },

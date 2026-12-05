@@ -63,6 +63,14 @@ class SourceFailure(Record):
     """The last HTTP status, when the source answered at all."""
     message: str | None = None
     """What the source said about the failure, in its own words."""
+    returned_title: str | None = None
+    """When `kind == "other_work"`, the title of the work the source returned."""
+    returned_doi: str | None = None
+    """When `kind == "other_work"`, the DOI of the work the source returned."""
+    returned_pmid: str | None = None
+    """When `kind == "other_work"`, the PMID of the work the source returned."""
+    returned_pmcid: str | None = None
+    """When `kind == "other_work"`, the PMCID of the work the source returned."""
 
 
 class RecordEnrichment(Record):

@@ -127,7 +127,7 @@ test("a reviewer accepts and corrects values Janus read from a trial the screene
   await test.step("the lead uploads the trial's PDF and a full-text sentinel on Retrieval", async () => {
     await lead.goto(`/p/${projectId}/retrieval?as=${leadId}`);
     await expect(lead.getByTestId("retrieval-counts")).toHaveText(
-      "0 of 3 reports sought have a PDF",
+      "3 sought = 0 with PDF + 2 without + 1 registry record",
     );
     const titles = await lead.getByTestId("retrieval-row").locator("h2").allTextContents();
     for (let i = 0; i < titles.findIndex((t) => t.startsWith(TRIAL)); i++) {
@@ -143,7 +143,7 @@ test("a reviewer accepts and corrects values Janus read from a trial the screene
     await dialog.getByRole("button", { name: "Attach the PDF" }).click();
     await expect(lead.getByTestId("retrieval-notice")).toContainText("Attached a 13-page PDF");
     await expect(lead.getByTestId("retrieval-counts")).toHaveText(
-      "1 of 3 reports sought have a PDF",
+      "3 sought = 1 with PDF + 1 without + 1 registry record",
     );
     await lead.keyboard.press("s");
     const sentinel = lead.getByRole("dialog", { name: "Add a full-text sentinel" });
@@ -153,7 +153,7 @@ test("a reviewer accepts and corrects values Janus read from a trial the screene
     await expect(lead.getByTestId("retrieval-notice")).toContainText("Added the sentinel");
     // It is no report: the reports sought stay three.
     await expect(lead.getByTestId("retrieval-counts")).toHaveText(
-      "1 of 3 reports sought have a PDF",
+      "3 sought = 1 with PDF + 1 without + 1 registry record",
     );
     await lead.getByRole("button", { name: /^All \d/ }).click();
     await expect(lead.getByTestId("retrieval-row")).toHaveCount(3);

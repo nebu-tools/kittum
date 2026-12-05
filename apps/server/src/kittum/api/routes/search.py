@@ -45,6 +45,7 @@ class ImportSearchRequest(Record):
     """The file: its text, or for a binary format (`records-xlsx`) its bytes in base64."""
     encoding: UploadEncoding = "text"
     format: str
+    file_name: str | None = None
     actor_id: Id
 
 
@@ -133,6 +134,7 @@ def import_search(
                 actor_id=body.actor_id,
                 artifacts=ctx.artifacts,
                 clock=ctx.clock,
+                file_name=body.file_name,
             )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
