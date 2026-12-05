@@ -974,9 +974,16 @@ def test_a_reasoning_model_streams_its_draft_and_the_audit_shows_the_stream_it_s
     assert published.status_code == 200, published.text
     with savepoint_db(pg).transaction() as tx:
         review = load_review(tx, pid, store=store)
-    text = {f.path: f.data for f in render_files(review, "ai_disclosure")}["ai_disclosure.md"]
-    assert "Reasoning tokens added to every call's max_tokens: 24000" in text.decode()
-    assert '"max_tokens": 36000' in text.decode()
+    rendered = {f.path: f.data for f in render_files(review, "ai_disclosure")}
+    text = rendered["ai_disclosure.md"].decode()
+    assert "Reasoning tokens added to every call's max_tokens: 24000" in text
+    assert '"max_tokens": 36000' in text
+    expected_revision = registry.get("glm-5.3-flash").revision
+    assert f"Revision: {expected_revision}" in text
+    assert "Not recorded for this role" not in text
+    (card,) = json.loads(rendered["ai_disclosure.json"])["prompts"]
+    assert card["role"] == "assistant"
+    assert card["model"]["revision"] == expected_revision
 
     # Replayed from the recording, without a server, the draft is the same.
     replay = replace(live, llm_record=None, llm_replay=path, assist_model=None)

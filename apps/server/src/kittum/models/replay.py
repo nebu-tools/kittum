@@ -263,7 +263,12 @@ class ReplayBackend:
             expected = getattr(recorded, f"{field}_hash")
             if data is not None and self._store.put(data) != expected:
                 raise BackendError(f"{self.recipe.id}: the recorded {field} of {key} was altered")
-        return recorded.model_copy(update={"endpoint": replayed_endpoint(recorded.endpoint)})
+        return recorded.model_copy(
+            update={
+                "endpoint": replayed_endpoint(recorded.endpoint),
+                "model_revision": recorded.model_revision or self.recipe.revision,
+            }
+        )
 
 
 def _dumps(value: object) -> bytes:

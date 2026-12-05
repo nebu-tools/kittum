@@ -125,11 +125,8 @@ def _check_lead(ctx: AppContext, project_id: Id, actor_id: Id) -> None:
         require_lead(tx, project_id, actor_id)
 
 
-async def lead_pdf(request: Request, ctx: AppContext, project_id: Id, actor_id: Id) -> bytes:
-    """The PDF a lead uploads, read only once the caller is the project's lead (403 otherwise),
-    and only up to `Settings.upload_max_bytes` (413 beyond it, before the rest is read)."""
-    await run_in_threadpool(_check_lead, ctx, project_id, actor_id)
-    limit = ctx.settings.upload_max_bytes
+async def read_upload(request: Request, limit: int) -> bytes:
+    """Read a request body up to `limit` bytes, returning 413 before the rest is read."""
     too_big = HTTPException(
         status.HTTP_413_CONTENT_TOO_LARGE,
         f"the file is larger than the {limit:,} bytes an upload may have",
@@ -145,6 +142,13 @@ async def lead_pdf(request: Request, ctx: AppContext, project_id: Id, actor_id: 
             raise too_big
         parts.append(part)
     return b"".join(parts)
+
+
+async def lead_pdf(request: Request, ctx: AppContext, project_id: Id, actor_id: Id) -> bytes:
+    """The PDF a lead uploads, read only once the caller is the project's lead (403 otherwise),
+    and only up to `Settings.upload_max_bytes` (413 beyond it, before the rest is read)."""
+    await run_in_threadpool(_check_lead, ctx, project_id, actor_id)
+    return await read_upload(request, ctx.settings.upload_max_bytes)
 
 
 def _attach(

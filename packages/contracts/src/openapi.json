@@ -6185,6 +6185,17 @@
             ],
             "title": "Model Identity"
           },
+          "model_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Revision"
+          },
           "prompt_hash": {
             "$ref": "#/components/schemas/Sha256"
           },
@@ -11445,6 +11456,14 @@
             "title": "Provider Record Id",
             "type": "string"
           },
+          "publication_pmids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Publication Pmids",
+            "type": "array"
+          },
           "publication_types": {
             "default": [],
             "items": {
@@ -13521,7 +13540,7 @@
     },
     "/api/documents": {
       "post": {
-        "description": "Store a PDF and parse its base layer. Uploading the same bytes again is a no-op.",
+        "description": "Store a PDF and parse its base layer. Uploading the same bytes again is a no-op.\n415 for a non-PDF, 413 for one larger than `KITTUM_UPLOAD_MAX_BYTES`.",
         "operationId": "uploadDocument",
         "requestBody": {
           "content": {

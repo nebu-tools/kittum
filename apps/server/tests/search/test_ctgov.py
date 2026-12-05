@@ -104,6 +104,8 @@ def test_ctgov_paginated_search_returns_every_page(
     assert loaded is not None
     assert len(loaded.records) == 9
     assert loaded.records[0].provider_record_id == first_rec.provider_record_id
+    by_nct = {r.provider_record_id: r for r in loaded.records}
+    assert by_nct["NCT03625466"].publication_pmids == ("39173175", "36943405")
 
     # 6. Ledger event emitted
     events = ledger.events(pg, project_id)

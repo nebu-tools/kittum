@@ -177,6 +177,7 @@ create table source_occurrence (
     doi text,
     pmid text,
     registry_ids jsonb not null default '[]'::jsonb,
+    publication_pmids jsonb not null default '[]'::jsonb,
     publication_types jsonb not null default '[]'::jsonb,
     raw_hash char(64) not null,
     created_at timestamptz not null default now(),

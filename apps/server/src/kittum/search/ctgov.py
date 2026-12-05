@@ -122,6 +122,14 @@ def _parse_study(study: dict[str, Any], raw_hash: Sha256, ordinal: int) -> Sourc
 
     unique_reg_ids = tuple(dict.fromkeys(registry_ids))
 
+    pub_pmids: list[str] = []
+    for ref in proto.get("referencesModule", {}).get("references", []):
+        if ref.get("type") in ("RESULT", "DERIVED"):
+            ref_pmid = (ref.get("pmid") or "").strip()
+            if ref_pmid:
+                pub_pmids.append(ref_pmid)
+    unique_pub_pmids = tuple(dict.fromkeys(pub_pmids))
+
     return SourceRecord(
         occurrence_id=new_id(),
         source="ctgov",
@@ -135,6 +143,7 @@ def _parse_study(study: dict[str, Any], raw_hash: Sha256, ordinal: int) -> Sourc
         doi=None,
         pmid=None,
         registry_ids=unique_reg_ids,
+        publication_pmids=unique_pub_pmids,
         publication_types=tuple(pub_types),
         raw_hash=raw_hash,
     )

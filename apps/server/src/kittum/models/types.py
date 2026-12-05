@@ -80,6 +80,7 @@ class Completion(Record):
     # without credentials. None when nothing was sent, as in a replay.
     serving: str | None = None
     endpoint: str | None = None  # "replay of <endpoint>" when replayed (kittum.models.replay)
+    model_revision: str | None = None  # the recipe's revision, for the AI disclosure
     reasoning_tokens: int = 0  # the recipe's, added to the request's max_tokens when it was sent
     usage: dict[str, Any] | None = None  # the token counts the server reported, as it sent them
 

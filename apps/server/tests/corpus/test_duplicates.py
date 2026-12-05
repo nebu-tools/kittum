@@ -117,8 +117,8 @@ def test_records_found_twice_become_one_report_and_a_registry_entry_joins_its_st
     assert len(duplicates) == 4
     assert all(p["exact"] and p["evidence"][0].startswith("Same DOI ") for p in duplicates)
     assert sorted(p["evidence"] for p in study_links) == [
-        ["Same NCT ID NCT02564315"],
-        ["Same NCT ID NCT03589989"],
+        ["Same NCT ID NCT02564315", "Trial registry lists publication PMID 38282258"],
+        ["Same NCT ID NCT03589989", "Trial registry lists publication PMID 38354139"],
     ]
     # The e-cigarette trial's paper is in both databases and names its trial in both.
     assert sorted(len(p["occurrence_ids"]) for p in study_links) == [2, 3]
@@ -192,7 +192,7 @@ def test_records_found_twice_become_one_report_and_a_registry_entry_joins_its_st
         if link["relation"] == "same_record" and set(link["occurrence_ids"]) == ecig_occurrences
     )
     assert ecig["evidence"] == ["Same DOI 10.1056/nejmoa2308815"]
-    trial = next(link for link in links if link["evidence"] == ["Same NCT ID NCT03589989"])
+    trial = next(link for link in links if "Same NCT ID NCT03589989" in link["evidence"])
     assert set(trial["occurrence_ids"]) == ecig_occurrences | {registry_record["occurrence_id"]}
 
     # The lead takes the registry entry out of the study: its link no longer explains anything.

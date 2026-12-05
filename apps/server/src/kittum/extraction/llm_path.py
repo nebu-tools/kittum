@@ -110,6 +110,7 @@ class Transcript:
     calls: list[dict[str, Any]] = field(default_factory=list)
     tools: list[dict[str, Any]] = field(default_factory=list)
     model_identity: str | None = None
+    model_revision: str | None = None
     serving: str | None = None  # where the calls went: the recipe's serving and the endpoint
     endpoint: str | None = None
     reasoning_tokens: int = 0  # the recipe's, added to every call's max_tokens
@@ -339,6 +340,7 @@ class LlmBackendModel:
         )
         completion: Completion = self._backend.complete(request)
         self._transcript.model_identity = completion.model_identity
+        self._transcript.model_revision = completion.model_revision
         self._transcript.serving = completion.serving
         self._transcript.endpoint = completion.endpoint
         self._transcript.reasoning_tokens = completion.reasoning_tokens

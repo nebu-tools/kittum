@@ -53,12 +53,12 @@ def save_execution(tx: Tx, project_id: Id, execution: SearchExecution) -> None:
                 occurrence_id, execution_id, project_id, source,
                 provider_record_id, ordinal, title, abstract,
                 authors, year, journal, doi, pmid, pmcid,
-                registry_ids, publication_types, raw_hash
+                registry_ids, publication_pmids, publication_types, raw_hash
             ) values (
                 %s, %s, %s, %s,
                 %s, %s, %s, %s,
                 %s, %s, %s, %s, %s, %s,
-                %s, %s, %s
+                %s, %s, %s, %s
             )
             """,
             (
@@ -77,6 +77,7 @@ def save_execution(tx: Tx, project_id: Id, execution: SearchExecution) -> None:
                 record.pmid,
                 record.pmcid,
                 json.dumps(list(record.registry_ids)),
+                json.dumps(list(record.publication_pmids)),
                 json.dumps(list(record.publication_types)),
                 record.raw_hash,
             ),
@@ -98,6 +99,7 @@ def _row_to_record(row: dict[str, Any]) -> SourceRecord:
         pmid=row.get("pmid"),
         pmcid=row.get("pmcid"),
         registry_ids=tuple(row["registry_ids"]),
+        publication_pmids=tuple(row.get("publication_pmids") or ()),
         publication_types=tuple(row["publication_types"]),
         raw_hash=row["raw_hash"],
     )

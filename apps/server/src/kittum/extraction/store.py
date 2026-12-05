@@ -480,6 +480,7 @@ def record_proposals(
                         "output_hash": output_hash,
                         "transcript_hash": transcript_hash,
                         "model_identity": model_identity,
+                        "model_revision": transcript.model_revision if transcript else None,
                         "serving": transcript.serving if transcript else None,
                         "endpoint": transcript.endpoint if transcript else None,
                         "janus_version": JANUS_VERSION,

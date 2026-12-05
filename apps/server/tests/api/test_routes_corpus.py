@@ -193,10 +193,18 @@ def test_corpus_api_endpoints_e2e(api_client: TestClient) -> None:
         )
         assert resp.status_code == 400
 
-    # 8. A study split keeps a confirmed duplicate pair together as one record
-    resp = api_client.post(
+    # 8. Stale parent revisions are rejected with 409; a study split from the latest revision
+    # keeps a merged duplicate pair together as one record.
+    stale_split = api_client.post(
         f"/api/projects/{proj_id}/corpus/split",
         json={**split_payload, "revision_id": new_rev_id, "level": "study"},
+    )
+    assert stale_split.status_code == 409
+    remerged = api_client.post(f"/api/projects/{proj_id}/corpus/merge", json=merge_payload)
+    assert remerged.status_code == 200
+    resp = api_client.post(
+        f"/api/projects/{proj_id}/corpus/split",
+        json={**split_payload, "revision_id": remerged.json()["id"], "level": "study"},
     )
     assert resp.status_code == 200
     resp = api_client.get(f"/api/projects/{proj_id}/corpus/revisions/{resp.json()['id']}/counts")

@@ -12,6 +12,7 @@ from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 
 from kittum.api import Context  # noqa: TC001  FastAPI resolves it at runtime
+from kittum.api.routes.projects import read_upload
 from kittum.core import Id, NotFoundError, Record
 from kittum.documents import (
     MAX_SCALE,
@@ -113,8 +114,9 @@ def _upload(ctx: AppContext, pdf: bytes) -> UploadedDocument:
 
 @router.post("/documents", operation_id="uploadDocument", status_code=201, openapi_extra=_PDF_BODY)
 async def upload_document(request: Request, ctx: Context) -> UploadedDocument:
-    """Store a PDF and parse its base layer. Uploading the same bytes again is a no-op."""
-    pdf = await request.body()
+    """Store a PDF and parse its base layer. Uploading the same bytes again is a no-op.
+    415 for a non-PDF, 413 for one larger than `KITTUM_UPLOAD_MAX_BYTES`."""
+    pdf = await read_upload(request, ctx.settings.upload_max_bytes)
     try:
         return await run_in_threadpool(_upload, ctx, pdf)
     except NotAPdf as e:

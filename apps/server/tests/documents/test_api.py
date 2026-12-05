@@ -15,10 +15,11 @@ from tests.documents.test_parsing import COLUMN_BREAK_QUOTE, GUTTER
 PDF = {"Content-Type": "application/pdf"}
 
 
-def _client(pg) -> tuple[TestClient, MemoryStore]:
+def _client(pg, *, upload_max_bytes: int | None = None) -> tuple[TestClient, MemoryStore]:
     artifacts = MemoryStore()
+    kwargs = {"upload_max_bytes": upload_max_bytes} if upload_max_bytes is not None else {}
     context = AppContext(
-        settings=Settings(database_url="unused", artifact_dir=Path("unused")),
+        settings=Settings(database_url="unused", artifact_dir=Path("unused"), **kwargs),
         db=savepoint_db(pg),
         artifacts=artifacts,
     )
@@ -106,3 +107,21 @@ def test_api_refuses_what_it_cannot_serve(pg):
         unknown = "01a18000-0000-7000-8000-000000000000"
         assert client.get(f"/api/documents/{unknown}").status_code == 404
         assert client.get(f"/api/anchors/{unknown}").status_code == 404
+
+
+def test_upload_document_enforces_size_limit(pg):
+    limit = 1024
+    client, _ = _client(pg, upload_max_bytes=limit)
+    with client:
+        # Declared Content-Length over the limit returns 413 immediately.
+        too_big = client.post("/api/documents", content=b"%PDF-1.4\n" + b"x" * limit, headers=PDF)
+        assert too_big.status_code == 413
+
+        # Streamed body without Content-Length stops once it crosses the limit.
+        def chunks():
+            yield b"%PDF-1.4\n"
+            for _ in range(4):
+                yield b"y" * 512
+
+        streamed = client.post("/api/documents", content=chunks(), headers=PDF)
+        assert streamed.status_code == 413

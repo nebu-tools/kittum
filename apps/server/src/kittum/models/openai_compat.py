@@ -192,6 +192,7 @@ class OpenAICompatibleBackend:
             finish_reason=choice.get("finish_reason"),
             serving=self.recipe.serving,
             endpoint=self.endpoint,
+            model_revision=self.recipe.revision,
             reasoning_tokens=self.recipe.reasoning_tokens,
             usage=data["usage"] if isinstance(data.get("usage"), dict) else None,
         )
