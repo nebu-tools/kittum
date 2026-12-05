@@ -20,7 +20,7 @@ dependencies = [
     "httpx2[http2]>=2.16.0",
     "pymupdf>=2.0",
     "pyyaml>=6.0.3",
-    "rispy>=0.10.0",
+    "pinakes==0.1.0",
     "rapidfuzz>=3.14.6",
     "pydantic-ai-slim[openai]>=2.63.0",
     "janus-pdf[triage]",
@@ -103,5 +103,20 @@ markers = [
     "postgres: needs a running Postgres at KITTUM_DATABASE_URL",
 ]
 
+[tool.uv]
+environments = [
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'linux' and platform_machine == 'aarch64'",
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "sys_platform == 'win32' and platform_machine == 'AMD64'",
+]
+
 [tool.uv.sources]
 janus-pdf = { git = "https://github.com/nebu-tools/janus", subdirectory = "packages/janus", rev = "bf3ff99850eecee56e03dd0d2986019407fc8f12" }
+pinakes = [
+    { url = "https://github.com/nebu-tools/pinakes/releases/download/v0.1.0/pinakes-0.1.0-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
+    { url = "https://github.com/nebu-tools/pinakes/releases/download/v0.1.0/pinakes-0.1.0-cp39-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", marker = "sys_platform == 'linux' and platform_machine == 'aarch64'" },
+    { url = "https://github.com/nebu-tools/pinakes/releases/download/v0.1.0/pinakes-0.1.0-cp39-abi3-macosx_11_0_arm64.whl", marker = "sys_platform == 'darwin' and platform_machine == 'arm64'" },
+    { url = "https://github.com/nebu-tools/pinakes/releases/download/v0.1.0/pinakes-0.1.0-cp39-abi3-macosx_10_12_x86_64.whl", marker = "sys_platform == 'darwin' and platform_machine == 'x86_64'" },
+    { url = "https://github.com/nebu-tools/pinakes/releases/download/v0.1.0/pinakes-0.1.0-cp39-abi3-win_amd64.whl", marker = "sys_platform == 'win32' and platform_machine == 'AMD64'" },
+]

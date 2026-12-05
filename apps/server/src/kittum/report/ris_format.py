@@ -10,7 +10,7 @@ these files back. RIS has no line breaks inside a field, so each field is writte
 import re
 from typing import TYPE_CHECKING, Any
 
-import rispy
+import pinakes
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -27,11 +27,6 @@ def one_line(text: str) -> str:
     return _BREAK.sub(" ", text).strip()
 
 
-class _Writer(rispy.RisWriter):
-    def set_header(self, count: int) -> str:  # noqa: ARG002 - no "1." line before each entry
-        return ""
-
-
 def ris_entry(
     record: SourceRecord,
     *,
@@ -40,35 +35,46 @@ def ris_entry(
     study_id: Id | None = None,
     notes: Iterable[str] = (),
 ) -> dict[str, Any]:
-    out: dict[str, Any] = {
-        "type_of_reference": "DBASE" if registry else "JOUR",
-        "title": one_line(record.title),
-        "accession_number": record.provider_record_id,
-        "custom1": f"kittum:occurrence:{record.occurrence_id}",
-    }
-    if record.authors:
-        out["authors"] = list(record.authors)
-    if record.year is not None:
-        out["year"] = str(record.year)
-    if record.journal:
-        out["journal_name"] = record.journal
-    if record.doi:
-        out["doi"] = record.doi
-    if record.abstract:
-        out["abstract"] = one_line(record.abstract)
-    if record.pmid:
-        out["urls"] = [f"https://pubmed.ncbi.nlm.nih.gov/{record.pmid}/"]
+    source_fields: list[dict[str, str]] = [
+        {"format": "ris", "name": "C1", "value": f"kittum:occurrence:{record.occurrence_id}"}
+    ]
     if report_id is not None:
-        out["custom2"] = f"kittum:report:{report_id}"
+        source_fields.append({"format": "ris", "name": "C2", "value": f"kittum:report:{report_id}"})
     if study_id is not None:
-        out["custom3"] = f"kittum:study:{study_id}"
+        source_fields.append({"format": "ris", "name": "C3", "value": f"kittum:study:{study_id}"})
     note_lines = [*record.registry_ids, *notes]
     if record.pmid:
         note_lines.append(f"PMID: {record.pmid}")
-    if note_lines:
-        out["notes"] = note_lines
+    for line in note_lines:
+        source_fields.append({"format": "ris", "name": "N1", "value": one_line(line)})
+
+    custom: dict[str, Any] = {
+        "accession-number": record.provider_record_id,
+        "source-fields": source_fields,
+    }
+    out: dict[str, Any] = {
+        "id": record.provider_record_id,
+        "type": "dataset" if registry else "article-journal",
+        "title": one_line(record.title),
+        "custom": custom,
+    }
+    if record.authors:
+        out["author"] = [{"literal": one_line(a)} for a in record.authors]
+    if record.year is not None:
+        out["issued"] = {"date-parts": [[record.year]]}
+    if record.journal:
+        out["container-title"] = one_line(record.journal)
+    if record.doi:
+        out["DOI"] = record.doi
+    if record.abstract:
+        out["abstract"] = one_line(record.abstract)
+    if record.pmid:
+        out["PMID"] = record.pmid
+        out["URL"] = f"https://pubmed.ncbi.nlm.nih.gov/{record.pmid}/"
     return out
 
 
 def ris_dumps(entries: Sequence[dict[str, Any]]) -> bytes:
-    return rispy.dumps(list(entries), implementation=_Writer).encode()
+    if not entries:
+        return b""
+    return pinakes.write(list(entries), "ris")["text"].encode("utf-8")

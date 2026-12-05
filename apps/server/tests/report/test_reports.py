@@ -8,8 +8,8 @@ import json
 import xml.etree.ElementTree as ET
 from typing import TYPE_CHECKING, Any
 
+import pinakes
 import pytest
-import rispy
 import yaml
 
 from kittum.core import new_id
@@ -321,22 +321,42 @@ def test_ris_files_round_trip_through_the_search_import(nrt: tuple[ReviewWorld, 
                 assert back.journal == rec.journal
 
     # The deduplicated file has one entry per report; the scope lists carry report and study.
-    dedup = rispy.loads(files["deduplicated.ris"].decode())
-    reports = {e["custom2"].removeprefix("kittum:report:") for e in dedup}
+    def _ris_custom(entry: dict[str, object], tag: str) -> str:
+        custom = entry.get("custom")
+        assert isinstance(custom, dict)
+        for field in custom.get("source-fields", ()):
+            if field.get("name") == tag:
+                return str(field["value"])
+        raise AssertionError(f"missing RIS tag {tag} in {entry!r}")
+
+    dedup = pinakes.read(files["deduplicated.ris"], "ris")["references"]
+    reports = {_ris_custom(e, "C2").removeprefix("kittum:report:") for e in dedup}
     assert len(dedup) == len(reports) == 33
     assert reports == {str(link.report_id) for link in review.identity.links}  # type: ignore[union-attr]
-    included = rispy.loads(files["TRIALS-nrt-vs-control/included.ris"].decode())
-    assert tuple(sorted(e["custom2"].removeprefix("kittum:report:") for e in included)) == refs(
-        world, "patch", "gum", "followup"
-    )
-    assert len({e["custom3"] for e in included}) == 2
-    excluded_ft = rispy.loads(files["TRIALS-nrt-vs-control/excluded_full_text.ris"].decode())
-    assert sorted(n for e in excluded_ft for n in e["notes"] if n.startswith("Excluded")) == [
+    included = pinakes.read(files["TRIALS-nrt-vs-control/included.ris"], "ris")["references"]
+    assert tuple(
+        sorted(_ris_custom(e, "C2").removeprefix("kittum:report:") for e in included)
+    ) == refs(world, "patch", "gum", "followup")
+    assert len({_ris_custom(e, "C3") for e in included}) == 2
+    excluded_ft = pinakes.read(files["TRIALS-nrt-vs-control/excluded_full_text.ris"], "ris")[
+        "references"
+    ]
+    assert sorted(
+        line
+        for e in excluded_ft
+        for line in str(e.get("note") or "").splitlines()
+        if line.startswith("Excluded")
+    ) == [
         "Excluded at full text: COMP-CONTROL",
         "Excluded at full text: FOLLOWUP",
     ]
     assert (
-        len(rispy.loads(files["TRIALS-nrt-vs-control/excluded_title_abstract.ris"].decode())) == 27
+        len(
+            pinakes.read(files["TRIALS-nrt-vs-control/excluded_title_abstract.ris"], "ris")[
+                "references"
+            ]
+        )
+        == 27
     )
 
 

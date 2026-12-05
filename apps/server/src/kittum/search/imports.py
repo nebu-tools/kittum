@@ -1,20 +1,22 @@
 """File import adapters for RIS (generic, Cochrane CENTRAL, Embase), CSV (CTIS, EU-CTR), PubMed
 XML (a PubMed or MEDLINE export saved as XML, as EFetch returns it), PubMed's MEDLINE format
-(NBIB), Scopus CSV, Web of Science (plain text or tab-delimited), and a team's own list of records
-as CSV or XLSX."""
+(NBIB), Scopus CSV, Web of Science (plain text or tab-delimited), BibTeX, CSL-JSON, and a team's
+own list of records as CSV or XLSX."""
 
 import csv
 import io
-import re
 import xml.etree.ElementTree as ET
 from typing import TYPE_CHECKING
 
-import rispy
+import pinakes
 
 from kittum.core import Clock, Id, SystemClock, new_id, sha256_hex
 from kittum.search.bibliographic import (
     EUDRACT_PATTERN,
     NCT_PATTERN,
+    csl_to_source_record,
+    parse_bibtex,
+    parse_csl_json,
     parse_nbib,
     parse_records_csv,
     parse_records_xlsx,
@@ -34,65 +36,32 @@ if TYPE_CHECKING:
     from kittum.ledger import Ledger
     from kittum.storage import ArtifactStore
 
-RIS_START = re.compile(r"(?m)^TY  - ")
-
 
 def parse_ris(text: str, raw_hash: str, format_name: str) -> list[SourceRecord]:
-    """Parse RIS text into SourceRecord models."""
-    entries = rispy.loads(text)
-    # rispy skips anything it cannot read, including a record without `ER`; count `TY` lines.
-    expected = len(RIS_START.findall(text))
-    if len(entries) != expected or (expected == 0 and text.strip()):
-        raise ValueError(f"RIS file has {expected} TY lines but {len(entries)} readable records")
-    records: list[SourceRecord] = []
-
-    for ordinal, entry in enumerate(entries):
-        title = entry.get("title") or entry.get("primary_title") or ""
-        abstract = entry.get("abstract") or entry.get("notes_abstract")
-
-        authors_list = entry.get("authors") or entry.get("first_authors") or []
-        if isinstance(authors_list, str):
-            authors_list = [authors_list]
-        authors = tuple(authors_list)
-
-        year = parse_year(entry.get("year") or entry.get("publication_year") or entry.get("date"))
-
-        journal = (
-            entry.get("journal_name")
-            or entry.get("secondary_title")
-            or entry.get("name_of_database")
-        )
-
-        doi = entry.get("doi")
-        record_id = (
-            entry.get("accession_number") or entry.get("id") or doi or f"{format_name}-{ordinal}"
-        )
-
-        type_ref = entry.get("type_of_reference")
-        pub_types = (type_ref,) if type_ref else ("Journal Article",)
-
-        notes = str(entry.get("notes") or "")
-        reg_ids = registry_ids(title, abstract, notes, record_id)
-
-        rec = SourceRecord(
-            occurrence_id=new_id(),
-            source=format_name,
-            provider_record_id=str(record_id),
+    """Parse RIS text into SourceRecord models via Pinakes."""
+    if not text.strip():
+        return []
+    result = pinakes.read(text, "ris")
+    for diag in result.get("diagnostics") or ():
+        code = diag.get("code", "")
+        if code == "ris.missing-er" or (
+            diag.get("severity") == "error" and code != "ris.stray-text"
+        ):
+            raise ValueError(f"RIS: {diag.get('message') or 'invalid RIS input'}")
+    refs = result.get("references") or []
+    if not refs:
+        raise ValueError("RIS: input has no readable records")
+    return [
+        csl_to_source_record(
+            item,
             ordinal=ordinal,
-            title=title,
-            abstract=abstract,
-            authors=authors,
-            year=year,
-            journal=journal,
-            doi=doi,
-            pmid=None,
-            registry_ids=reg_ids,
-            publication_types=pub_types,
             raw_hash=raw_hash,
+            source=format_name,
+            default_pub_types=("Journal Article",),
+            include_database_as_journal=True,
         )
-        records.append(rec)
-
-    return records
+        for ordinal, item in enumerate(refs)
+    ]
 
 
 CSV_ID_COLUMNS = (
@@ -210,6 +179,9 @@ _TEXT_PARSERS: dict[str, _Parser] = {
     "central": parse_ris,
     "centralexport": parse_ris,
     "embase": parse_ris,
+    "bibtex": parse_bibtex,
+    "bib": parse_bibtex,
+    "csl-json": parse_csl_json,
     "csv": parse_csv,
     "ctis": parse_csv,
     "euctr": parse_csv,

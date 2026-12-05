@@ -199,7 +199,8 @@ def test_search_routes_end_to_end(url: str, actor_id: str, context: AppContext) 
             json={"plan": CENTRAL_PLAN, "data": "x", "format": "endnote", "actor_id": actor_id},
         )
         assert bad_resp.status_code == 400
-        assert "supported: central" in bad_resp.json()["detail"]
+        assert "supported:" in bad_resp.json()["detail"]
+        assert "central" in bad_resp.json()["detail"]
 
 
 def test_one_project_cannot_read_another_projects_execution(

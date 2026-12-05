@@ -26,6 +26,7 @@ pytestmark = pytest.mark.postgres
 
 FIXTURES = Path(__file__).parent / "fixtures"
 WAINWRIGHT = "10.1056/NEJMoa1409547"
+WAINWRIGHT_CANONICAL = WAINWRIGHT.lower()
 
 
 def _import(pg: Tx, project_id: uuid.UUID, actor_id: uuid.UUID, data: bytes, format: str):
@@ -56,16 +57,16 @@ def test_pubmed_nbib_import(pg: Tx, project_id: uuid.UUID, actor_id: uuid.UUID) 
     first, second = _import(pg, project_id, actor_id, data, "nbib").records
 
     assert first.provider_record_id == first.pmid == "25981758"
-    assert first.doi == WAINWRIGHT and first.pmcid == "PMC4764353"
+    assert first.doi == WAINWRIGHT_CANONICAL and first.pmcid == "PMC4764353"
     # Wrapped lines join into one title and one abstract.
     assert first.title == (
         "Lumacaftor-Ivacaftor in Patients with Cystic Fibrosis Homozygous for Phe508del CFTR."
     )
     assert first.abstract and "placebo-controlled studies (TRAFFIC and TRANSPORT)" in first.abstract
     assert first.authors == (
-        "Wainwright CE",
-        "Elborn JS",
-        "Ramsey BW",
+        "Wainwright, Claire E",
+        "Elborn, J Stuart",
+        "Ramsey, Bonnie W",
         "TRAFFIC Study Group",
         "TRANSPORT Study Group",
     )
@@ -74,7 +75,7 @@ def test_pubmed_nbib_import(pg: Tx, project_id: uuid.UUID, actor_id: uuid.UUID) 
     # The trial numbers come from the SI (secondary source) field and the abstract.
     assert first.registry_ids == ("NCT01807923", "NCT01807949")
     # The DOI is the AID or LID marked [doi], never the publisher item ID ([pii]).
-    assert second.doi == "10.1016/S2213-2600(17)30215-1"
+    assert second.doi == "10.1016/s2213-2600(17)30215-1"
     assert second.registry_ids == ("NCT02514473",)
 
 
@@ -101,15 +102,15 @@ def test_web_of_science_imports(
     ).records
     wainwright, milla = plain
     assert wainwright.provider_record_id == "WOS:000357843900007"  # the UT accession
-    assert wainwright.doi == WAINWRIGHT and wainwright.pmid == "25981758"
+    assert wainwright.doi == WAINWRIGHT_CANONICAL and wainwright.pmid == "25981758"
     assert wainwright.title == (
         "Lumacaftor-Ivacaftor in Patients with Cystic Fibrosis Homozygous for Phe508del CFTR"
     )
     # One author per continuation line, then the group authors.
     assert wainwright.authors == (
-        "Wainwright, CE",
-        "Elborn, JS",
-        "Ramsey, BW",
+        "Wainwright, C. E.",
+        "Elborn, J. S.",
+        "Ramsey, B. W.",
         "TRAFFIC Study Grp",
         "TRANSPORT Study Grp",
     )
@@ -121,8 +122,8 @@ def test_web_of_science_imports(
     tab = _import(pg, project_id, actor_id, text.encode(encoding), "wos").records
     konstan, mcnamara = tab
     assert konstan.provider_record_id == "WOS:000394147400016"
-    assert konstan.authors == ("Konstan, MW", "McKone, EF", "Moss, RB")
-    assert konstan.doi == "10.1016/S2213-2600(16)30427-1" and konstan.pmid == "28011037"
+    assert konstan.authors == ("Konstan, Michael W.", "McKone, Edward F.", "Moss, Richard B.")
+    assert konstan.doi == "10.1016/s2213-2600(16)30427-1" and konstan.pmid == "28011037"
     assert mcnamara.publication_types == ("Article", "Proceedings Paper")
     assert mcnamara.year == 2019 and mcnamara.registry_ids == ("NCT02797132",)
 
@@ -197,15 +198,15 @@ def test_a_teams_list_as_csv_or_xlsx(pg: Tx, project_id: uuid.UUID, actor_id: uu
         (
             (FIXTURES / "wos_export.txt").read_bytes().replace(b"\nEF\n", b"\n"),
             "wos",
-            "no EF line, so it may be cut off",
+            "no EF line",
         ),
         (
             (FIXTURES / "wos_export.txt").read_bytes().replace(b"ER\n\nPT J", b"PT J", 1),
             "wos",
-            "record 1 has no ER line",
+            "has no ER line",
         ),
         ((FIXTURES / "central_export.ris").read_bytes(), "wos", "not a Web of Science export"),
-        ((FIXTURES / "central_export.ris").read_bytes(), "nbib", "starts with a PMID line"),
+        ((FIXTURES / "central_export.ris").read_bytes(), "nbib", "Asked to read medline"),
         ((FIXTURES / "known_papers.csv").read_bytes(), "scopus", "needs EID and Title columns"),
         (b"Name;Year\nPatch trial;2019\n", "records-csv", "needs a Title column"),
         (b"Title;DOI\n;10.1/x\n", "records-csv", "row 2 has no title"),
@@ -244,3 +245,79 @@ def test_imports_refuse_files_not_in_their_format(
     assert list_executions(pg, project_id) == []
     assert ledger.events(pg, project_id) == []
     assert not artifacts.exists(sha256_hex(data))  # a refused file is not kept
+
+
+def test_bibtex_and_csl_json_imports(pg: Tx, project_id: uuid.UUID, actor_id: uuid.UUID) -> None:
+    bib = (
+        b"@article{wainwright2015,\n"
+        b"  title = {Lumacaftor-Ivacaftor in Patients with Cystic Fibrosis},\n"
+        b"  author = {Wainwright, Claire E and Elborn, J Stuart},\n"
+        b"  journal = {New England Journal of Medicine},\n"
+        b"  year = {2015},\n"
+        b"  doi = {10.1056/NEJMoa1409547},\n"
+        b"  note = {NCT01807923}\n"
+        b"}\n"
+    )
+    (bib_rec,) = _import(pg, project_id, actor_id, bib, "bibtex").records
+    assert bib_rec.provider_record_id == "wainwright2015"
+    assert bib_rec.doi == WAINWRIGHT_CANONICAL
+    assert bib_rec.year == 2015
+    assert bib_rec.authors == ("Wainwright, Claire E", "Elborn, J Stuart")
+    assert bib_rec.registry_ids == ("NCT01807923",)
+
+    csl = (
+        b'[{"id": "csl-1", "type": "article-journal",'
+        b' "title": "Lumacaftor-Ivacaftor in Patients with Cystic Fibrosis",'
+        b' "author": [{"family": "Wainwright", "given": "Claire E"}],'
+        b' "container-title": "New England Journal of Medicine",'
+        b' "issued": {"date-parts": [[2015]]},'
+        b' "DOI": "10.1056/NEJMoa1409547",'
+        b' "PMID": "25981758"}]'
+    )
+    (csl_rec,) = _import(pg, project_id, actor_id, csl, "csl-json").records
+    assert csl_rec.provider_record_id == "csl-1"
+    assert csl_rec.doi == WAINWRIGHT_CANONICAL
+    assert csl_rec.pmid == "25981758"
+    assert csl_rec.year == 2015
+    assert csl_rec.authors == ("Wainwright, Claire E",)
+
+
+def test_pubmed_xml_skips_book_chapters() -> None:
+    from kittum.search.pubmed import parse_pubmed_xml
+
+    xml = (
+        b"<PubmedArticleSet>"
+        b"<PubmedBookArticle><BookDocument>"
+        b"<PMID>99001</PMID>"
+        b"<Book><BookTitle>Handbook of Trials</BookTitle></Book>"
+        b"<ArticleTitle>Chapter 1: Design</ArticleTitle>"
+        b"</BookDocument></PubmedBookArticle>"
+        b"<PubmedArticle><MedlineCitation><PMID>12345</PMID>"
+        b"<Article><ArticleTitle>Included Article</ArticleTitle></Article>"
+        b"</MedlineCitation></PubmedArticle>"
+        b"</PubmedArticleSet>"
+    )
+    records = parse_pubmed_xml(xml, sha256_hex(xml))
+    assert [r.pmid for r in records] == ["12345"]
+
+
+def test_nbib_and_wos_reject_malformed_lines_and_missing_ut() -> None:
+    from kittum.search.bibliographic import parse_nbib, parse_wos
+
+    bad_nbib = "PMID- 123\nTI  - Test\nthis is junk\n"
+    with pytest.raises(ValueError, match="NBIB:"):
+        parse_nbib(bad_nbib, sha256_hex(bad_nbib.encode()), "pubmed")
+
+    wos_no_ut = "FN Clarivate Analytics Web of Science\nVR 1.0\nPT J\nTI Missing UT\nER\nEF\n"
+    with pytest.raises(ValueError, match="Web of Science:"):
+        parse_wos(wos_no_ut, sha256_hex(wos_no_ut.encode()), "wos")
+
+    wos_tab_no_ut = "PT\tTI\tUT\nJ\tMissing UT\t\n"
+    with pytest.raises(ValueError, match="UT"):
+        parse_wos(wos_tab_no_ut, sha256_hex(wos_tab_no_ut.encode()), "wos")
+
+    wos_bad_line = (
+        "FN Clarivate Analytics Web of Science\nVR 1.0\nPT J\nTI Test\nBADLINE\nUT WOS:1\nER\nEF\n"
+    )
+    with pytest.raises(ValueError, match="Web of Science:"):
+        parse_wos(wos_bad_line, sha256_hex(wos_bad_line.encode()), "wos")

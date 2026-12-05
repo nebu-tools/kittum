@@ -14,8 +14,8 @@ from urllib.parse import quote, urlencode
 
 from kittum.core import Clock, Sha256, SystemClock, new_id
 from kittum.gateway import HttpRequest
+from kittum.search.bibliographic import EUDRACT_PATTERN, NCT_PATTERN
 from kittum.search.models import SearchExecution, SearchPlan, SourceError, SourceRecord
-from kittum.search.pubmed import EUDRACT_PATTERN, NCT_PATTERN
 
 if TYPE_CHECKING:
     from kittum.gateway import Gateway

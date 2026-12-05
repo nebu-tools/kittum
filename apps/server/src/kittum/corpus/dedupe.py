@@ -1,8 +1,10 @@
 """Deduplication and proposal generation rules for corpus.
 
 Rules:
-1. Record deduplication (same_record and same_report) uses report identifiers (DOI, PMID, PMCID)
-   and normalized title plus year plus first author (via rapidfuzz).
+1. Record deduplication (same_record and same_report) uses Pinakes for report identifier
+   normalization (DOI, PMID, PMCID) and candidate duplicate detection (exact identifiers, fuzzy
+   title/year/first-author matching, and duplicate vs version/notice relations), guarded by
+   Kittum's clinical-trial conflict checks.
    Trial identifiers (NCT, EudraCT, CTIS numbers) must NEVER merge records or reports.
 2. Trial identifiers drive only `same_study` proposals.
 
@@ -14,33 +16,49 @@ report identifiers joined its records.
 import re
 import unicodedata
 from collections import defaultdict
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from rapidfuzz import fuzz
+import pinakes
 
-from kittum.core import Id, canonical_doi, new_id
+from kittum.core import Id, new_id
 from kittum.corpus.models import LinkProposal
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
     from kittum.search import SourceRecord
 
 _ROMAN_TO_NUM = {"i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5"}
 
 
-def normalize_pmid(pmid: str | None) -> str | None:
-    if not pmid:
+def normalize_doi(doi: str | None) -> str | None:
+    if not doi or not doi.strip():
         return None
-    p = re.sub(r"[^\d]", "", pmid.strip())
-    return p or None
+    try:
+        return pinakes.normalise_id("doi", doi)
+    except ValueError:
+        return None
+
+
+def normalize_pmid(pmid: str | None) -> str | None:
+    if not pmid or not pmid.strip():
+        return None
+    try:
+        return pinakes.normalise_id("pmid", pmid)
+    except ValueError:
+        return None
 
 
 def normalize_pmcid(pmcid: str | None) -> str | None:
-    if not pmcid:
+    if not pmcid or not pmcid.strip():
         return None
-    digits = re.sub(r"[^\d]", "", pmcid.strip())
-    return f"PMC{digits}" if digits else None
+    cleaned = pmcid.strip()
+    if cleaned.isdigit():
+        cleaned = f"PMC{cleaned}"
+    try:
+        return pinakes.normalise_id("pmcid", cleaned)
+    except ValueError:
+        return None
 
 
 _IDENTIFIER_EVIDENCE = ("Same DOI ", "Same PMID ", "Same PMCID ")
@@ -198,18 +216,62 @@ def distinguishing_tokens_conflict(title_a: str, title_b: str) -> bool:
     )
 
 
-# Publication types (PubMed's and Europe PMC's) of a record that is a notice about another record.
-_NOTICE_TYPES = ("erratum", "correction", "retraction of publication", "expression of concern")
+_ID_LABELS = {"doi": "DOI", "pmid": "PMID", "pmcid": "PMCID"}
 
 
-def _version(rec: SourceRecord) -> str:
-    """Whether a record is a notice, a preprint, or the article itself."""
-    types = [t.casefold() for t in rec.publication_types]
-    if any(n in t for t in types for n in _NOTICE_TYPES):
-        return "notice"
-    if "preprint" in types or rec.provider_record_id.upper().startswith("PPR:"):
-        return "preprint"
-    return "article"
+def _to_pinakes_ref(rec: SourceRecord) -> dict[str, Any]:
+    """Build a Pinakes CSL-JSON reference dict carrying only report-level fields (never trial IDs)."""
+    ref: dict[str, Any] = {
+        "id": str(rec.occurrence_id),
+        "title": rec.title,
+    }
+    if doi := normalize_doi(rec.doi):
+        ref["DOI"] = doi
+    if pmid := normalize_pmid(rec.pmid):
+        ref["PMID"] = pmid
+    if pmcid := normalize_pmcid(rec.pmcid):
+        ref["PMCID"] = pmcid
+    if rec.year is not None:
+        ref["issued"] = {"date-parts": [[rec.year]]}
+    if family := first_author_family(rec.authors):
+        ref["author"] = [{"family": family}]
+    pub_types = list(rec.publication_types)
+    if rec.provider_record_id.upper().startswith("PPR:") and "preprint" not in (
+        t.casefold() for t in pub_types
+    ):
+        pub_types.append("preprint")
+    if pub_types:
+        ref["custom"] = {"publication-type": pub_types}
+    return ref
+
+
+def _pair_evidence(pair: Mapping[str, Any], rec_a: SourceRecord, rec_b: SourceRecord) -> str | None:
+    """Format a Pinakes duplicate pair into Kittum's lead-facing evidence string, enforcing
+    Kittum's clinical-trial conflict guards."""
+    reasons = pair.get("reasons") or []
+    if not reasons:
+        return None
+
+    id_reason = next((r for r in reasons if r.get("kind") == "identifier"), None)
+    if id_reason is not None:
+        label = _ID_LABELS.get(str(id_reason.get("identifier", "")).lower())
+        value = str(id_reason.get("value", ""))
+        if not label or not value:
+            return None
+        relation = str(pair.get("relation") or "duplicate")
+        if relation == "notice":
+            return f"A correction or retraction notice and another record share {label} {value}"
+        if relation == "version":
+            return f"A preprint and a journal version share {label} {value}"
+        if relation != "duplicate":
+            return f"A {relation} and another record share {label} {value}"
+        return f"Same {label} {value}"
+
+    # Fuzzy match: enforce Kittum's clinical-trial distinguishing token guard.
+    if distinguishing_tokens_conflict(rec_a.title, rec_b.title):
+        return None
+    parts = [str(r["text"]) for r in reasons if r.get("text")]
+    return ", ".join(parts) if parts else None
 
 
 def check_same_record(rec_a: SourceRecord, rec_b: SourceRecord) -> tuple[bool, str | None]:
@@ -217,59 +279,12 @@ def check_same_record(rec_a: SourceRecord, rec_b: SourceRecord) -> tuple[bool, s
 
     Trial identifiers must NEVER merge records or reports.
     """
-    # The first identifier both records have decides; two different values mean two reports.
-    for label, a, b in (
-        ("DOI", canonical_doi(rec_a.doi), canonical_doi(rec_b.doi)),
-        ("PMID", normalize_pmid(rec_a.pmid), normalize_pmid(rec_b.pmid)),
-        ("PMCID", normalize_pmcid(rec_a.pmcid), normalize_pmcid(rec_b.pmcid)),
-    ):
-        if a and b:
-            if a != b:
-                return False, None
-            # A preprint and its journal version, or a notice and the article it is about, may
-            # share an identifier: the lead decides, so the evidence is no exact duplicate.
-            versions = {_version(rec_a), _version(rec_b)}
-            if "notice" in versions and len(versions) > 1:
-                return (
-                    True,
-                    f"A correction or retraction notice and another record share {label} {a}",
-                )
-            if versions == {"preprint", "article"}:
-                return True, f"A preprint and a journal version share {label} {a}"
-            return True, f"Same {label} {a}"
-
-    if distinguishing_tokens_conflict(rec_a.title, rec_b.title):
+    result = pinakes.find_duplicates([_to_pinakes_ref(rec_a), _to_pinakes_ref(rec_b)])
+    pairs = result.get("pairs") or []
+    if not pairs:
         return False, None
-
-    if rec_a.year is not None and rec_b.year is not None and abs(rec_a.year - rec_b.year) > 1:
-        return False, None
-
-    auth_a = extract_first_author_family(rec_a.authors)
-    auth_b = extract_first_author_family(rec_b.authors)
-    if auth_a and auth_b and auth_a != auth_b:
-        return False, None
-
-    title_a = normalize_title(rec_a.title)
-    title_b = normalize_title(rec_b.title)
-    if not title_a or not title_b:
-        return False, None
-
-    score = fuzz.token_sort_ratio(title_a, title_b)
-    if score >= 90.0:
-        has_year_match = (
-            rec_a.year is not None and rec_b.year is not None and abs(rec_a.year - rec_b.year) <= 1
-        )
-        has_author_match = auth_a is not None and auth_b is not None and auth_a == auth_b
-        if has_year_match or has_author_match or score >= 98.0:
-            evidence_parts = [f"Titles {score:.0f}% alike"]
-            if has_year_match and rec_a.year is not None:
-                evidence_parts.append(f"same year {rec_a.year}")
-            if has_author_match and auth_a is not None:
-                name = first_author_family(rec_a.authors) or auth_a
-                evidence_parts.append(f"same first author {name[:1].upper()}{name[1:]}")
-            return True, ", ".join(evidence_parts)
-
-    return False, None
+    ev = _pair_evidence(pairs[0], rec_a, rec_b)
+    return (True, ev) if ev else (False, None)
 
 
 class _DisjointSet:
@@ -284,7 +299,7 @@ class _DisjointSet:
     def add(self, rec: SourceRecord) -> None:
         root = self.find(rec.occurrence_id)
         for kind, value in (
-            ("doi", canonical_doi(rec.doi)),
+            ("doi", normalize_doi(rec.doi)),
             ("pmid", normalize_pmid(rec.pmid)),
             ("pmcid", normalize_pmcid(rec.pmcid)),
         ):
@@ -319,19 +334,19 @@ def generate_link_proposals(records: list[SourceRecord]) -> list[LinkProposal]:
     """Generate link proposals over a set of SourceRecords."""
     proposals: list[LinkProposal] = []
 
-    # 1. same_record proposals (report dedupe)
+    # 1. same_record proposals (report dedupe via Pinakes + clinical-trial conflict guards)
     dset = _DisjointSet()
     for rec in records:
         dset.add(rec)
     evidence_map: dict[Id, list[str]] = defaultdict(list)
 
-    n = len(records)
-    for i in range(n):
-        rec_a = records[i]
-        for j in range(i + 1, n):
-            rec_b = records[j]
-            is_match, ev = check_same_record(rec_a, rec_b)
-            if is_match and ev and dset.union(rec_a.occurrence_id, rec_b.occurrence_id):
+    if len(records) >= 2:
+        dup_result = pinakes.find_duplicates([_to_pinakes_ref(rec) for rec in records])
+        for pair in dup_result.get("pairs") or ():
+            rec_a = records[pair["a"]]
+            rec_b = records[pair["b"]]
+            ev = _pair_evidence(pair, rec_a, rec_b)
+            if ev and dset.union(rec_a.occurrence_id, rec_b.occurrence_id):
                 evidence_map[rec_a.occurrence_id].append(ev)
                 evidence_map[rec_b.occurrence_id].append(ev)
 
@@ -448,7 +463,7 @@ def late_identifier_proposals(
     buckets: dict[tuple[str, str], list[Id]] = defaultdict(list)
     for oid, rec in effective.items():
         for kind, val in (
-            ("doi", canonical_doi(rec.doi)),
+            ("doi", normalize_doi(rec.doi)),
             ("pmid", normalize_pmid(rec.pmid)),
             ("pmcid", normalize_pmcid(rec.pmcid)),
         ):
