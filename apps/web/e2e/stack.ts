@@ -88,7 +88,10 @@ export default async function stack() {
     }),
     spawn("uv", ["run", "kittum", "worker", "--name", "e2e"], {
       cwd: SERVER,
-      env: { ...env, KITTUM_DEMO_JUDGE_DELAY: "0.3" },
+      env: {
+        ...env,
+        KITTUM_DEMO_JUDGE_DELAY: process.env["KITTUM_DEMO_JUDGE_DELAY"] ?? "0.02",
+      },
       stdio: "inherit",
     }),
   ];
