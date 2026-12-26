@@ -41,6 +41,30 @@ def _admin(url: str) -> psycopg.Connection[Any]:
     return psycopg.connect(_with_database(url, "postgres"), autocommit=True)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _worker_database(worker_id: str) -> Iterator[None]:
+    """Give each xdist worker its own Postgres database so jobs and commits never collide."""
+    url = os.environ.get("KITTUM_DATABASE_URL")
+    if not url or worker_id == "master":
+        yield
+        return
+    (schema,) = MIGRATIONS.glob("*.sql")
+    up = schema.read_text().split("-- migrate:down")[0]
+    name = f"kittum_{worker_id}_{uuid4().hex[:8]}"
+    with _admin(url) as admin:
+        admin.execute(f'create database "{name}"')
+    own = _with_database(url, name)
+    try:
+        with psycopg.connect(own) as conn:
+            conn.execute(up)  # ty: ignore[no-matching-overload]
+        os.environ["KITTUM_DATABASE_URL"] = own
+        yield
+    finally:
+        os.environ["KITTUM_DATABASE_URL"] = url
+        with _admin(url) as admin:
+            admin.execute(f'drop database if exists "{name}" with (force)')
+
+
 @pytest.fixture(scope="session")
 def schema_template() -> Iterator[str]:
     """A database built in this test run from the one schema file, for `empty_database` to copy.
