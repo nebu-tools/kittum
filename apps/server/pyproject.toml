@@ -100,7 +100,7 @@ unused-ignore-comment = "ignore"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-n auto --dist loadscope"
+addopts = "-n auto --dist worksteal"
 markers = [
     "postgres: needs a running Postgres at KITTUM_DATABASE_URL",
 ]
