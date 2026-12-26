@@ -50,10 +50,13 @@ jobs:
       - run: uv run --no-sync ruff check src tests
       - run: uv run --no-sync ty check src
       - name: Migrate
-        run: >-
-          docker run --rm --network host -v "$PWD/db:/db"
-          -e DATABASE_URL="postgres://kittum:kittum-local-dev@127.0.0.1:5432/kittum?sslmode=disable"
-          ghcr.io/amacneil/dbmate:2 --migrations-dir /db/migrations --no-dump-schema --wait up
+        run: |
+          uv run --no-sync python -c '
+          import os, pathlib, psycopg
+          with psycopg.connect(os.environ["KITTUM_DATABASE_URL"], autocommit=True) as conn:
+              for path in sorted(pathlib.Path("db/migrations").glob("*.sql")):
+                  conn.execute(path.read_text().split("-- migrate:down")[0])
+          '
       - run: uv run --no-sync pytest
 
   kittum-web:
@@ -77,16 +80,72 @@ jobs:
         with:
           enable-cache: true
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium
+      - name: Resolve Playwright version
+        id: playwright_version
+        run: echo "version=$(node -p "require('./apps/web/node_modules/playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Restore Playwright Chromium
+        id: chromium_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright_version.outputs.version }}
+      - name: Install Playwright Chromium
+        if: steps.chromium_cache.outputs.cache-hit != 'true'
         working-directory: apps/web
-      - run: pnpm check
+        run: pnpm exec playwright install --only-shell chromium
+      - name: Save Playwright Chromium
+        if: github.event_name == 'push' && steps.chromium_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.chromium_cache.outputs.cache-primary-key }}
+      - name: Install missing Chromium system dependencies
+        working-directory: apps/web
+        run: |
+          browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
+          test -n "$browser"
+          if ldd "$browser" | grep '=> not found'; then
+            pnpm exec playwright install-deps chromium
+          fi
+      - name: Format, lint, typecheck, knip, unit tests, and build
+        run: |
+          log_dir=$(mktemp -d)
+          pids=() titles=()
+          start() {
+            titles+=("$1")
+            shift
+            "$@" > "$log_dir/${#pids[@]}" 2>&1 &
+            pids+=($!)
+          }
+          start "Format check" pnpm fmt:check
+          start "Lint" pnpm lint
+          start "Typecheck" pnpm typecheck
+          start "Knip" pnpm knip
+          start "Tests and build" bash -c 'pnpm test && pnpm build'
+          failed=0
+          for i in "${!pids[@]}"; do
+            status=0
+            wait "${pids[$i]}" || status=$?
+            echo "::group::${titles[$i]} (exit $status)"
+            cat "$log_dir/$i"
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then
+              echo "::error::${titles[$i]} failed with exit code $status"
+              failed=1
+            fi
+          done
+          exit "$failed"
       - name: Generated contracts match the server
         run: pnpm contracts:generate && git diff --exit-code -- packages/contracts
 
   kittum-e2e:
-    name: Kittum end to end (Postgres 18, server, worker, workbench in Chromium)
+    name: Kittum end to end (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     services:
       postgres:
         image: postgres:18
@@ -120,21 +179,49 @@ jobs:
         working-directory: apps/server
       - name: Migrate
         working-directory: apps/server
-        run: >-
-          docker run --rm --network host -v "$PWD/db:/db"
-          -e DATABASE_URL="postgres://kittum:kittum-local-dev@127.0.0.1:5432/kittum?sslmode=disable"
-          ghcr.io/amacneil/dbmate:2 --migrations-dir /db/migrations --no-dump-schema --wait up
+        run: |
+          uv run --no-sync python -c '
+          import os, pathlib, psycopg
+          with psycopg.connect(os.environ["KITTUM_DATABASE_URL"], autocommit=True) as conn:
+              for path in sorted(pathlib.Path("db/migrations").glob("*.sql")):
+                  conn.execute(path.read_text().split("-- migrate:down")[0])
+          '
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium
+      - name: Resolve Playwright version
+        id: playwright_version
+        run: echo "version=$(node -p "require('./apps/web/node_modules/playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Restore Playwright Chromium
+        id: chromium_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright_version.outputs.version }}
+      - name: Install Playwright Chromium
+        if: steps.chromium_cache.outputs.cache-hit != 'true'
         working-directory: apps/web
+        run: pnpm exec playwright install --only-shell chromium
+      - name: Save Playwright Chromium
+        if: github.event_name == 'push' && matrix.shard == 1 && steps.chromium_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.chromium_cache.outputs.cache-primary-key }}
+      - name: Install missing Chromium system dependencies
+        working-directory: apps/web
+        run: |
+          browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
+          test -n "$browser"
+          if ldd "$browser" | grep '=> not found'; then
+            pnpm exec playwright install-deps chromium
+          fi
       # The AI judge replays the demo's recorded answers (KITTUM_JUDGE_BACKEND=demo, set by
       # e2e/stack.ts), so the run is deterministic and needs no model server.
-      - run: pnpm e2e
+      - run: pnpm exec vp build && pnpm exec playwright test --shard=${{ matrix.shard }}/${{ strategy.job-total }}
         working-directory: apps/web
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: kittum-e2e-failures
+          name: kittum-e2e-failures-${{ matrix.shard }}
           path: |
             apps/web/test-results
             apps/web/playwright-report
